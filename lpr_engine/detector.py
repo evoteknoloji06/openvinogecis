@@ -1,21 +1,11 @@
 """
-EvoSmart LPR v81.0 - OpenVINO TİCARİ SÜRÜM
-==========================================
+EvoSmart LPR v81.1 - OpenVINO ULTRA HIZLI SÜRÜM
+================================================
 🚀 ULTRA HIZ - Saniyede 30+ plaka okuma kapasitesi
 🎯 YÜKSEK DOĞRULUK - Gelişmiş Türk plaka algoritması
-🌙 GECE MODU - Düşük ışık optimizasyonu
-🏃 HAREKETLİ OKUMA - Hareket halindeki araçları okur
-⚡ SIFIR GECİKME - Arka arkaya araç girişi desteği
+⚡ SIFIR GECİKME - Optimize edilmiş OpenVINO inference
 🔧 OpenVINO - Yüksek performanslı plaka tespiti
 🔤 EasyOCR - Karakter tanıma motoru
-
-Performans Özellikleri:
-- Frame skip: 0 (her frame işlenir)
-- Detection interval: 20ms (50 FPS kapasitesi)
-- Paralel OCR workers
-- Akıllı plaka cache sistemi
-- Gece modu görüntü işleme
-- OpenVINO ile optimize edilmiş tespit
 """
 
 import cv2
@@ -29,11 +19,9 @@ import warnings
 import logging
 import queue
 import sys
-import traceback
 import gc
 from datetime import datetime
 from collections import Counter, deque
-from concurrent.futures import ThreadPoolExecutor
 
 # ==========================================
 # 🛑 HATA SUSTURUCU
@@ -79,19 +67,17 @@ OCR_STATUS = {
     'reads_per_minute': 0
 }
 
-# Okuma istatistikleri
 READ_STATS = {
-    'times': deque(maxlen=100),  # Son 100 okuma süresi
-    'last_minute_reads': deque(maxlen=60)  # Son 1 dakika okuma sayısı
+    'times': deque(maxlen=100),
+    'last_minute_reads': deque(maxlen=60)
 }
 
 # ==========================================
-# 🖥️ DONANIM TESPİT SİSTEMİ
+# 🖥️ DONANIM TESPİT
 # ==========================================
 class HardwareDetector:
     def __init__(self):
         self.has_cuda = False
-        self.has_mps = False
         self.cpu_cores = os.cpu_count() or 4
         self.device = 'cpu'
         self._detect()
@@ -102,25 +88,12 @@ class HardwareDetector:
             if torch.cuda.is_available():
                 self.has_cuda = True
                 self.device = 'cuda'
-                gpu_name = torch.cuda.get_device_name(0)
-                print(f"✅ NVIDIA GPU: {gpu_name}")
+                print(f"✅ NVIDIA GPU: {torch.cuda.get_device_name(0)}")
                 return
         except:
             pass
-        
-        try:
-            import torch
-            if hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
-                self.has_mps = True
-                self.device = 'mps'
-                print("✅ Apple Silicon GPU")
-                return
-        except:
-            pass
-        
         print(f"ℹ️ CPU Modu ({self.cpu_cores} çekirdek)")
         cv2.setNumThreads(min(self.cpu_cores, 8))
-        os.environ["OMP_NUM_THREADS"] = str(min(self.cpu_cores, 8))
     
     def get_ocr_gpu_setting(self):
         return self.has_cuda
@@ -128,65 +101,51 @@ class HardwareDetector:
 HARDWARE = HardwareDetector()
 
 # ==========================================
-# ⚙️ TİCARİ PERFORMANS AYARLARI
+# ⚙️ PERFORMANS AYARLARI - ULTRA HIZLI
 # ==========================================
 class PerformanceConfig:
-    """Ticari seviye performans ayarları"""
-    
     PRESETS = {
         'low': {
             'frame_skip': 1,
-            'detection_interval': 0.05,  # 50ms = 20 FPS
+            'detection_interval': 0.04,
             'ocr_workers': 2,
             'resolution': (640, 480),
             'jpeg_quality': 50,
-            'yolo_conf': 0.20,
-            'yolo_imgsz': 480,
+            'vino_conf': 0.25,
             'buffer_size': 8,
             'motion_threshold': 300,
-            'plate_confirm_count': 2,
-            'ocr_timeout': 0.5,
-            'night_mode_threshold': 80,
+            'plate_display_time': 1.5,
         },
         'medium': {
-            'frame_skip': 0,  # Her frame işlenir
-            'detection_interval': 0.03,  # 30ms = 33 FPS
+            'frame_skip': 0,
+            'detection_interval': 0.025,
             'ocr_workers': 3,
             'resolution': (640, 480),
             'jpeg_quality': 60,
-            'yolo_conf': 0.18,
-            'yolo_imgsz': 512,
+            'vino_conf': 0.20,
             'buffer_size': 10,
             'motion_threshold': 200,
-            'plate_confirm_count': 2,
-            'ocr_timeout': 0.4,
-            'night_mode_threshold': 80,
+            'plate_display_time': 1.5,
         },
         'high': {
-            'frame_skip': 0,  # Her frame işlenir
-            'detection_interval': 0.02,  # 20ms = 50 FPS
+            'frame_skip': 0,
+            'detection_interval': 0.015,
             'ocr_workers': 4,
             'resolution': (640, 480),
             'jpeg_quality': 70,
-            'yolo_conf': 0.15,
-            'yolo_imgsz': 640,
+            'vino_conf': 0.15,
             'buffer_size': 15,
             'motion_threshold': 150,
-            'plate_confirm_count': 2,
-            'ocr_timeout': 0.3,
-            'night_mode_threshold': 80,
+            'plate_display_time': 1.5,
         }
     }
     
     def __init__(self):
-        self.current_mode = 'high'  # Varsayılan TURBO mod
-        # Okuma iyileştirme ayarları (API'den yüklenir)
+        self.current_mode = 'high'
         self.confirm_count = 3
         self.ocr_confidence = 40
-        self.motion_sensitivity = 50
-        self.night_mode = True
-        self.motion_blur_reduction = True
         self.plate_cooldown = 8
+        self.night_mode = True
         self._load_from_api()
     
     def _load_from_api(self):
@@ -197,19 +156,13 @@ class PerformanceConfig:
                 mode = data.get('mode', 'high')
                 if mode in self.PRESETS:
                     self.current_mode = mode
-                OCR_STATUS['current_engine'] = data.get('ocr_engine', 'easyocr')
-                
-                # Okuma iyileştirme ayarlarını yükle
                 self.confirm_count = int(data.get('confirm_count', 3))
                 self.ocr_confidence = int(data.get('ocr_confidence', 40))
-                self.motion_sensitivity = int(data.get('motion_sensitivity', 50))
-                self.night_mode = data.get('night_mode', True)
-                self.motion_blur_reduction = data.get('motion_blur_reduction', True)
                 self.plate_cooldown = int(data.get('plate_cooldown', 8))
+                self.night_mode = data.get('night_mode', True)
         except:
             pass
-        print(f"📊 Performans: {self.current_mode.upper()} | OCR: {OCR_STATUS['current_engine'].upper()}")
-        print(f"   ⚙️ Onay: {self.confirm_count}x | Güven: %{self.ocr_confidence} | Cooldown: {self.plate_cooldown}sn")
+        print(f"📊 Performans: {self.current_mode.upper()}")
     
     def get(self, key):
         return self.PRESETS[self.current_mode].get(key)
@@ -228,97 +181,77 @@ detection_overlays = {}
 buffer_lock = threading.RLock()
 
 # ==========================================
-# 📦 MODEL YÜKLEME
+# 📦 OpenVINO MODEL - OPTİMİZE
 # ==========================================
 print("\n" + "="*60)
-print("   EvoSmart LPR v81.0 - OpenVINO TİCARİ SÜRÜM")
+print("   EvoSmart LPR v81.1 - OpenVINO ULTRA HIZLI")
 print("="*60)
 
-# OpenVINO Model Yükleme
-print("\n>> 1. OpenVINO Model Yükleniyor...")
-OPENVINO_MODEL = None
 OPENVINO_COMPILED = None
 OPENVINO_AVAILABLE = False
+OPENVINO_INPUT_SHAPE = None
 
+print("\n>> 1. OpenVINO Model Yükleniyor...")
 try:
     from openvino import Core
     
-    # OpenVINO model dosyalarını kontrol et
     vino_xml = os.path.join(VINO_MODEL_DIR, 'license_plate_detector.xml')
     vino_bin = os.path.join(VINO_MODEL_DIR, 'license_plate_detector.bin')
     
     if os.path.exists(vino_xml) and os.path.exists(vino_bin):
-        print(f"   📁 OpenVINO model: {vino_xml}")
-        
-        # OpenVINO Core oluştur
         ie = Core()
+        model = ie.read_model(model=vino_xml, weights=vino_bin)
         
-        # Modeli oku
-        OPENVINO_MODEL = ie.read_model(model=vino_xml, weights=vino_bin)
+        # CPU optimizasyonları
+        config = {
+            "PERFORMANCE_HINT": "LATENCY",
+            "NUM_STREAMS": "1",
+            "INFERENCE_NUM_THREADS": str(min(HARDWARE.cpu_cores, 4))
+        }
         
-        # Modeli derle (CPU veya GPU)
-        available_devices = ie.available_devices
-        print(f"   🖥️ Kullanılabilir cihazlar: {available_devices}")
+        OPENVINO_COMPILED = ie.compile_model(model=model, device_name="CPU", config=config)
         
-        # GPU varsa GPU, yoksa CPU kullan
-        target_device = 'GPU' if 'GPU' in available_devices else 'CPU'
-        OPENVINO_COMPILED = ie.compile_model(model=OPENVINO_MODEL, device_name=target_device)
+        # Input shape'i cache'le
+        input_layer = OPENVINO_COMPILED.input(0)
+        OPENVINO_INPUT_SHAPE = input_layer.shape  # [1, 3, 640, 640]
         
         OPENVINO_AVAILABLE = True
         OCR_STATUS['openvino_status'] = 'ready'
-        print(f"   ✅ OpenVINO Model Yüklendi ({target_device})")
+        print(f"   ✅ OpenVINO Hazır (Input: {OPENVINO_INPUT_SHAPE})")
     else:
-        print(f"   ⚠️ OpenVINO model dosyaları bulunamadı: {VINO_MODEL_DIR}")
+        print(f"   ⚠️ Model dosyaları bulunamadı")
         OCR_STATUS['openvino_status'] = 'model_not_found'
         
-except ImportError as e:
-    print(f"   ❌ OpenVINO kurulu değil: {e}")
+except ImportError:
+    print("   ❌ OpenVINO kurulu değil")
     OCR_STATUS['openvino_status'] = 'not_installed'
 except Exception as e:
-    print(f"   ❌ OpenVINO yükleme hatası: {e}")
-    OCR_STATUS['openvino_status'] = f'error: {str(e)[:50]}'
+    print(f"   ❌ OpenVINO hatası: {e}")
+    OCR_STATUS['openvino_status'] = f'error'
 
-# Fallback: YOLO model (OpenVINO yoksa)
+# Fallback YOLO
 GLOBAL_YOLO = None
-TARGET_CLASSES = [0]
-
 if not OPENVINO_AVAILABLE:
-    print("\n>> 1b. YOLO Model Yükleniyor (Fallback)...")
+    print("\n>> 1b. YOLO Fallback Yükleniyor...")
     try:
         from ultralytics import YOLO
-        
         MODEL_PATH = os.path.join(PROJECT_ROOT, 'lpr_engine', 'plate_model.pt')
-        if not os.path.exists(MODEL_PATH):
-            MODEL_PATH = os.path.join(PROJECT_ROOT, 'plate_model.pt')
-        if not os.path.exists(MODEL_PATH):
-            MODEL_PATH = os.path.join(MODELS_DIR, 'plate_model.pt')
-        
         if os.path.exists(MODEL_PATH):
-            print(f"   📁 YOLO model: {os.path.basename(MODEL_PATH)}")
             GLOBAL_YOLO = YOLO(MODEL_PATH)
-            TARGET_CLASSES = [0]
-            print("   ✅ YOLO Plaka Modeli Aktif")
-        else:
-            print("   ⚠️ Özel model bulunamadı, yolov8n kullanılıyor")
-            GLOBAL_YOLO = YOLO("yolov8n.pt")
-            TARGET_CLASSES = [2, 3]
-        
-        if HARDWARE.has_cuda:
-            GLOBAL_YOLO.to('cuda')
-            print("   🚀 CUDA Aktif")
+            if HARDWARE.has_cuda:
+                GLOBAL_YOLO.to('cuda')
+            print("   ✅ YOLO Hazır")
     except Exception as e:
-        print(f"   ❌ YOLO yükleme hatası: {e}")
+        print(f"   ❌ YOLO hatası: {e}")
 
 # ==========================================
-# 🔤 OCR MODELİ - EasyOCR
+# 🔤 EasyOCR
 # ==========================================
 GLOBAL_READER = None
 OCR_LOCK = threading.Lock()
 
 def load_easyocr():
-    """EasyOCR motorunu yükle"""
     global GLOBAL_READER
-    
     if GLOBAL_READER is not None:
         return True
     
@@ -347,172 +280,126 @@ def load_easyocr():
             print("   ✅ EasyOCR Hazır")
             return True
         except Exception as e:
-            OCR_STATUS['easyocr_status'] = f'error: {str(e)[:50]}'
+            OCR_STATUS['easyocr_status'] = f'error'
             print(f"   ❌ EasyOCR Hata: {e}")
             return False
 
-def check_easyocr_installed():
-    """EasyOCR'ın sistemde kurulu olup olmadığını kontrol et"""
-    try:
-        import easyocr
-        return True
-    except ImportError:
-        return False
-
-# Başlangıçta kurulu motorları kontrol et
-print("\n>> 2. OCR Motorları Kontrol Ediliyor...")
-
-EASYOCR_AVAILABLE = check_easyocr_installed()
-
-print(f"   📦 EasyOCR: {'✅ Kurulu' if EASYOCR_AVAILABLE else '❌ Kurulu Değil'}")
-print(f"   📦 OpenVINO: {'✅ Aktif' if OPENVINO_AVAILABLE else '❌ Pasif'}")
-
-if not EASYOCR_AVAILABLE:
-    OCR_STATUS['easyocr_status'] = 'not_installed'
-    print("   ⚠️ EasyOCR kullanmak için: pip install easyocr")
-
-# Varsayılan motoru yükle
-print("\n>> 3. OCR Motoru Yükleniyor...")
-
-if EASYOCR_AVAILABLE:
+# EasyOCR yükle
+print("\n>> 2. OCR Motoru Yükleniyor...")
+try:
+    import easyocr
     load_easyocr()
-else:
-    print("   ❌ HİÇBİR OCR MOTORU KURULU DEĞİL!")
-    print("   Lütfen şu komutu çalıştırın: pip install easyocr")
-
-print(f"\n   🔧 Aktif OCR: {OCR_STATUS['current_engine'].upper()}")
-print(f"   📊 EasyOCR: {OCR_STATUS['easyocr_status']}")
-print(f"   📊 OpenVINO: {OCR_STATUS['openvino_status']}")
+except ImportError:
+    print("   ❌ EasyOCR kurulu değil!")
 
 # ==========================================
-# 🌙 GECE MODU GÖRÜNTÜ İŞLEME
+# 🔍 OpenVINO HIZLI TESPİT
 # ==========================================
-class NightModeProcessor:
-    """Düşük ışık koşulları için görüntü iyileştirme"""
+def detect_plates_openvino_fast(frame, conf_threshold=0.20):
+    """Ultra hızlı OpenVINO plaka tespiti"""
+    if not OPENVINO_AVAILABLE or OPENVINO_COMPILED is None:
+        return []
     
-    @staticmethod
-    def is_dark_image(img, threshold=80):
-        """Görüntünün karanlık olup olmadığını kontrol et"""
-        if img is None or img.size == 0:
-            return False
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-        return np.mean(gray) < threshold
-    
-    @staticmethod
-    def enhance_night_image(img):
-        """Gece görüntüsünü iyileştir"""
-        if img is None or img.size == 0:
-            return img
+    try:
+        orig_h, orig_w = frame.shape[:2]
+        n, c, h, w = OPENVINO_INPUT_SHAPE
         
-        # LAB renk uzayında CLAHE uygula
-        lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-        l, a, b = cv2.split(lab)
+        # Hızlı resize - INTER_LINEAR daha hızlı
+        resized = cv2.resize(frame, (w, h), interpolation=cv2.INTER_LINEAR)
         
-        # CLAHE (Adaptive Histogram Equalization)
-        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-        l = clahe.apply(l)
+        # Normalize ve transpose - optimize
+        input_image = resized.astype(np.float32)
+        input_image /= 255.0
+        input_image = input_image.transpose(2, 0, 1)
+        input_image = input_image[np.newaxis, ...]
         
-        # Birleştir
-        enhanced = cv2.merge([l, a, b])
-        enhanced = cv2.cvtColor(enhanced, cv2.COLOR_LAB2BGR)
+        # Inference
+        result = OPENVINO_COMPILED([input_image])
+        output = result[OPENVINO_COMPILED.output(0)]
         
-        # Parlaklık artır
-        enhanced = cv2.convertScaleAbs(enhanced, alpha=1.2, beta=30)
+        predictions = output[0]
+        if predictions.shape[0] < predictions.shape[1]:
+            predictions = predictions.T
         
-        return enhanced
-    
-    @staticmethod
-    def enhance_plate_crop(crop_img):
-        """Plaka görüntüsünü OCR için optimize et"""
-        if crop_img is None or crop_img.size == 0:
-            return crop_img
+        boxes = []
+        scale_x = orig_w / w
+        scale_y = orig_h / h
         
-        h, w = crop_img.shape[:2]
-        if w < 20 or h < 10:
-            return crop_img
+        for pred in predictions:
+            if len(pred) >= 5:
+                conf = pred[4] if len(pred) == 5 else float(np.max(pred[4:]))
+                
+                if conf > conf_threshold:
+                    x_c, y_c, bw, bh = pred[:4]
+                    
+                    x1 = int((x_c - bw/2) * scale_x)
+                    y1 = int((y_c - bh/2) * scale_y)
+                    x2 = int((x_c + bw/2) * scale_x)
+                    y2 = int((y_c + bh/2) * scale_y)
+                    
+                    # Sınır kontrolü
+                    x1, y1 = max(0, x1), max(0, y1)
+                    x2, y2 = min(orig_w, x2), min(orig_h, y2)
+                    
+                    # Minimum boyut kontrolü
+                    if (x2 - x1) > 30 and (y2 - y1) > 10:
+                        boxes.append((x1, y1, x2, y2, conf))
         
-        # Boyutu artır
-        scale = max(2.0, 200 / w)
-        img = cv2.resize(crop_img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        # Basit NMS
+        if len(boxes) > 1:
+            boxes = sorted(boxes, key=lambda x: x[4], reverse=True)
+            keep = []
+            while boxes:
+                best = boxes.pop(0)
+                keep.append(best)
+                boxes = [b for b in boxes if iou_fast(best, b) < 0.5]
+            boxes = keep
         
-        # Gri tonlama
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        return boxes
         
-        # Karanlık görüntü kontrolü
-        if np.mean(gray) < 100:
-            # CLAHE uygula
-            clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(4, 4))
-            gray = clahe.apply(gray)
-        
-        # Kontrast artır
-        gray = cv2.convertScaleAbs(gray, alpha=1.4, beta=15)
-        
-        # Gürültü azalt
-        gray = cv2.bilateralFilter(gray, 5, 75, 75)
-        
-        # Keskinleştir
-        kernel = np.array([[-1,-1,-1], [-1,9,-1], [-1,-1,-1]])
-        gray = cv2.filter2D(gray, -1, kernel)
-        
-        # Beyaz kenarlık ekle
-        result = cv2.copyMakeBorder(gray, 15, 15, 15, 15, cv2.BORDER_CONSTANT, value=255)
-        
-        return result
+    except Exception as e:
+        return []
 
+def iou_fast(b1, b2):
+    """Hızlı IoU hesaplama"""
+    x1 = max(b1[0], b2[0])
+    y1 = max(b1[1], b2[1])
+    x2 = min(b1[2], b2[2])
+    y2 = min(b1[3], b2[3])
+    
+    inter = max(0, x2-x1) * max(0, y2-y1)
+    if inter == 0:
+        return 0
+    
+    a1 = (b1[2]-b1[0]) * (b1[3]-b1[1])
+    a2 = (b2[2]-b2[0]) * (b2[3]-b2[1])
+    
+    return inter / (a1 + a2 - inter)
 
 # ==========================================
-# 🧹 GELİŞMİŞ PLAKA TEMİZLEYİCİ
+# 🧹 PLAKA TEMİZLEYİCİ
 # ==========================================
 class TRPlateCleaner:
-    """Gelişmiş Türk plaka formatı temizleyici - Yüksek doğruluk"""
-    
-    # Karışan karakterler için dönüşüm tabloları
-    # Rakam olması gereken yerde harf varsa
     LETTER_TO_NUM = {
-        'O': '0', 'Q': '0', 'D': '0',
-        'I': '1', 'L': '1', 'J': '1', 'T': '1',
-        'Z': '2',
-        'E': '3',
-        'A': '4', 'H': '4',
-        'S': '5',
-        'G': '6', 'C': '6',
-        'B': '8',
-        'P': '9', 'R': '9'
+        'O': '0', 'Q': '0', 'D': '0', 'I': '1', 'L': '1', 'J': '1',
+        'Z': '2', 'E': '3', 'A': '4', 'H': '4', 'S': '5', 'G': '6',
+        'C': '6', 'B': '8', 'P': '9', 'R': '9'
     }
-    
-    # Harf olması gereken yerde rakam varsa
-    NUM_TO_LETTER = {
-        '0': 'O',
-        '1': 'I',
-        '2': 'Z',
-        '4': 'A',
-        '5': 'S',
-        '6': 'G',
-        '8': 'B',
-        '9': 'P'
-    }
-    
-    # Türkiye il kodları (01-81)
+    NUM_TO_LETTER = {'0': 'O', '1': 'I', '2': 'Z', '4': 'A', '5': 'S', '6': 'G', '8': 'B', '9': 'P'}
     VALID_CITY_CODES = set([str(i).zfill(2) for i in range(1, 82)])
     
     @staticmethod
     def clean(text):
-        """Plakayı temizle ve doğrula"""
         if not text:
             return None
         
-        # Sadece alfanümerik karakterler
         raw = re.sub(r'[^A-Z0-9]', '', text.upper())
         
-        # Minimum ve maksimum uzunluk
         if len(raw) < 7 or len(raw) > 9:
             return None
         
-        # Sondaki gürültü karakterlerini temizle
         while len(raw) > 7 and raw[-1] in ['1', 'I', 'J', 'L', '7', 'T', '|']:
             raw = raw[:-1]
-        
-        # Baştaki gürültü karakterlerini temizle  
         while len(raw) > 7 and raw[0] in ['I', 'J', 'L', '|', 'T']:
             raw = raw[1:]
         
@@ -521,140 +408,106 @@ class TRPlateCleaner:
         
         chars = list(raw)
         
-        # ===== İL KODU (İlk 2 karakter - RAKAM) =====
         for i in range(2):
-            if i < len(chars):
-                if chars[i] in TRPlateCleaner.LETTER_TO_NUM:
-                    chars[i] = TRPlateCleaner.LETTER_TO_NUM[chars[i]]
-                elif not chars[i].isdigit():
-                    return None
+            if chars[i] in TRPlateCleaner.LETTER_TO_NUM:
+                chars[i] = TRPlateCleaner.LETTER_TO_NUM[chars[i]]
+            elif not chars[i].isdigit():
+                return None
         
         city_code = ''.join(chars[:2])
         if city_code not in TRPlateCleaner.VALID_CITY_CODES:
-            # Yakın il kodu bul
-            if city_code[0] == '0' and city_code[1].isdigit():
-                pass  # 01-09 arası geçerli
-            elif city_code == '00':
-                return None  # Geçersiz
+            return None
         
-        # ===== HARF BÖLÜMÜ (1-3 karakter - HARF) =====
-        # Harf başlangıç indexi: 2
-        # Harf sayısını belirle
         letter_end = 2
         while letter_end < len(chars) and letter_end < 5:
             c = chars[letter_end]
-            # Eğer rakam veya rakama dönüşebilir bir harf değilse
             if c.isdigit():
                 break
             if c in TRPlateCleaner.NUM_TO_LETTER:
                 chars[letter_end] = TRPlateCleaner.NUM_TO_LETTER[c]
-            elif not c.isalpha():
-                break
             letter_end += 1
         
-        letter_count = letter_end - 2
-        if letter_count < 1 or letter_count > 3:
-            return None
-        
-        # ===== SON RAKAMLAR (2-4 karakter - RAKAM) =====
         for i in range(letter_end, len(chars)):
             if chars[i] in TRPlateCleaner.LETTER_TO_NUM:
                 chars[i] = TRPlateCleaner.LETTER_TO_NUM[chars[i]]
-            elif not chars[i].isdigit():
-                # Son karakterler rakam olmalı
-                chars[i] = ''
         
         final = ''.join(chars)
         
-        # Son doğrulama: Türk plaka formatı
-        # Format: XX YYY ZZZZ (il kodu + 1-3 harf + 2-4 rakam)
         pattern = r'^(\d{2})([A-Z]{1,3})(\d{2,4})$'
-        match = re.match(pattern, final)
-        
-        if match:
-            city, letters, numbers = match.groups()
-            
-            # İl kodu doğrulama
-            if city not in TRPlateCleaner.VALID_CITY_CODES:
-                return None
-            
-            # Toplam uzunluk kontrolü (7-8 karakter)
-            if len(final) < 7 or len(final) > 8:
-                return None
-            
+        if re.match(pattern, final) and len(final) >= 7 and len(final) <= 8:
             return final
-        
         return None
     
     @staticmethod
-    def similarity(plate1, plate2):
-        """İki plaka arasındaki benzerlik oranı (0-1)"""
-        if not plate1 or not plate2:
+    def similarity(p1, p2):
+        if not p1 or not p2:
             return 0
-        
-        if plate1 == plate2:
+        if p1 == p2:
             return 1.0
-        
-        # Levenshtein benzeri basit karşılaştırma
-        matches = sum(c1 == c2 for c1, c2 in zip(plate1, plate2))
-        return matches / max(len(plate1), len(plate2))
-
+        return sum(c1 == c2 for c1, c2 in zip(p1, p2)) / max(len(p1), len(p2))
 
 # ==========================================
-# 🎨 DİJİTAL PLAKA ÇİZİCİ
+# 🌙 GÖRÜNTÜ İYİLEŞTİRME
 # ==========================================
-def draw_digital_plate(img, text, center_x, center_y, scale=1.0, ocr_engine='easyocr'):
-    """Ekrana dijital plaka çizer"""
+def enhance_plate_crop(crop_img):
+    """Hızlı plaka görüntü iyileştirme"""
+    if crop_img is None or crop_img.size == 0:
+        return crop_img
+    
+    h, w = crop_img.shape[:2]
+    if w < 20 or h < 10:
+        return crop_img
+    
+    # Boyut artır
+    scale = max(2.0, 180 / w)
+    img = cv2.resize(crop_img, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+    
+    # Gri tonlama
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    
+    # Kontrast
+    gray = cv2.convertScaleAbs(gray, alpha=1.3, beta=10)
+    
+    # Hafif blur
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    
+    # Kenarlık
+    result = cv2.copyMakeBorder(gray, 10, 10, 10, 10, cv2.BORDER_CONSTANT, value=255)
+    
+    return result
+
+# ==========================================
+# 🎨 DİJİTAL PLAKA ÇİZİCİ - HIZLI
+# ==========================================
+def draw_digital_plate(img, text, center_x, center_y, scale=1.0):
+    """Ekrana dijital plaka çizer - hızlı versiyon"""
     if not text:
         return
     
-    w = int(260 * scale)
-    h = int(55 * scale)
+    w = int(240 * scale)
+    h = int(50 * scale)
     x = int(center_x - w // 2)
     y = int(center_y - h // 2)
     
-    # Gölge
-    overlay = img.copy()
-    cv2.rectangle(overlay, (x+5, y+5), (x+w+5, y+h+5), (0, 0, 0), -1)
-    cv2.addWeighted(overlay, 0.3, img, 0.7, 0, img)
+    # Basit çerçeve
+    cv2.rectangle(img, (x, y), (x+w, y+h), (255, 255, 255), -1)
+    cv2.rectangle(img, (x, y), (x+w, y+h), (0, 0, 0), 2)
     
-    # Zemin ve Çerçeve
-    cv2.rectangle(img, (x, y), (x+w, y+h), (245, 245, 245), -1)
-    cv2.rectangle(img, (x, y), (x+w, y+h), (20, 20, 20), 2)
+    # TR Şerit
+    blue_w = int(w * 0.1)
+    cv2.rectangle(img, (x, y), (x+blue_w, y+h), (180, 50, 40), -1)
     
-    # TR Mavi Şerit
-    blue_width = int(w * 0.12)
-    cv2.rectangle(img, (x, y), (x+blue_width, y+h), (180, 50, 40), -1)
-    cv2.putText(img, "TR", (x + 5, y + int(h*0.75)), 
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5 * scale, (255, 255, 255), 2)
-    
-    # Plaka Metni
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    font_scale = 1.3 * scale
-    thickness = 3
-    (text_w, text_h), _ = cv2.getTextSize(text, font, font_scale, thickness)
-    
-    text_center_x = x + blue_width + (w - blue_width) // 2
-    text_origin_x = text_center_x - text_w // 2
-    text_origin_y = y + (h + text_h) // 2 - 4
-    
-    cv2.putText(img, text, (int(text_origin_x), int(text_origin_y)), 
-                font, font_scale, (10, 10, 10), thickness, cv2.LINE_AA)
-    
-    # OCR Motor Göstergesi - OpenVINO
-    engine_color = (0, 200, 0) if OPENVINO_AVAILABLE else (255, 200, 0)
-    engine_text = "VINO" if OPENVINO_AVAILABLE else "EASY"
-    cv2.rectangle(img, (x, y - 20), (x + 60, y), engine_color, -1)
-    cv2.putText(img, engine_text, (x + 5, y - 5), 
-                cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
-
+    # Metin
+    font_scale = 1.1 * scale
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 2)
+    tx = x + blue_w + (w - blue_w - tw) // 2
+    ty = y + (h + th) // 2 - 2
+    cv2.putText(img, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 0, 0), 2)
 
 # ==========================================
-# 📹 RTSP STREAM OKUYUCU - ULTRA HIZLI
+# 📹 RTSP STREAM OKUYUCU
 # ==========================================
 class RTSPStreamReader:
-    """Ultra hızlı RTSP stream okuyucu"""
-    
     def __init__(self, url, camera_id):
         self.url = url
         self.camera_id = camera_id
@@ -664,68 +517,44 @@ class RTSPStreamReader:
         self.running = False
         self.connected = False
         self.last_frame_time = 0
-        self.error_count = 0
-        self.reader_thread = None
-        self.reconnect_count = 0
         self.fps = 0
         self.frame_count = 0
         self.fps_start_time = time.time()
     
     def _build_capture(self):
-        """Ultra düşük gecikme için optimize capture"""
         os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-            "rtsp_transport;tcp|"
-            "buffer_size;2097152|"
-            "max_delay;100000|"
-            "stimeout;3000000|"
-            "reorder_queue_size;0|"
-            "fflags;nobuffer+discardcorrupt+fastseek|"
-            "flags;low_delay|"
-            "analyzeduration;500000|"
-            "probesize;500000|"
-            "sync;ext"
+            "rtsp_transport;tcp|buffer_size;2097152|max_delay;100000|"
+            "stimeout;3000000|fflags;nobuffer+discardcorrupt|flags;low_delay"
         )
-        
         try:
             cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG)
             if cap.isOpened():
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                cap.set(cv2.CAP_PROP_FPS, 25)
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 return cap
-        except Exception as e:
-            print(f"❌ [{self.camera_id}] Capture hatası: {e}")
+        except:
+            pass
         return None
     
     def _reader_loop(self):
-        """Ultra hızlı frame okuma döngüsü"""
         reconnect_delay = 1
-        consecutive_errors = 0
+        errors = 0
         
         while self.running:
             if not self.connected or self.cap is None:
                 if self.cap:
-                    try:
-                        self.cap.release()
-                    except:
-                        pass
-                    self.cap = None
-                
+                    try: self.cap.release()
+                    except: pass
                 self.cap = self._build_capture()
                 
                 if self.cap and self.cap.isOpened():
-                    ret, test_frame = self.cap.read()
-                    if ret and test_frame is not None:
+                    ret, f = self.cap.read()
+                    if ret and f is not None:
                         self.connected = True
-                        self.error_count = 0
-                        consecutive_errors = 0
+                        errors = 0
                         reconnect_delay = 1
-                        self.reconnect_count += 1
-                        self.last_frame_time = time.time()
-                        
                         with self.frame_lock:
-                            self.frame = test_frame
-                        
+                            self.frame = f
+                        self.last_frame_time = time.time()
                         print(f"✅ [{self.camera_id}] RTSP Bağlandı!")
                     else:
                         time.sleep(reconnect_delay)
@@ -737,26 +566,22 @@ class RTSPStreamReader:
                     continue
             
             try:
-                # Hızlı buffer temizleme
                 self.cap.grab()
-                
                 ret, frame = self.cap.read()
                 
                 if not ret or frame is None:
-                    consecutive_errors += 1
-                    if consecutive_errors > 5:
+                    errors += 1
+                    if errors > 5:
                         self.connected = False
-                        consecutive_errors = 0
+                        errors = 0
                     time.sleep(0.01)
                     continue
                 
-                consecutive_errors = 0
-                
+                errors = 0
                 with self.frame_lock:
                     self.frame = frame
                     self.last_frame_time = time.time()
                 
-                # FPS hesapla
                 self.frame_count += 1
                 elapsed = time.time() - self.fps_start_time
                 if elapsed >= 1.0:
@@ -764,28 +589,23 @@ class RTSPStreamReader:
                     self.frame_count = 0
                     self.fps_start_time = time.time()
                 
-                time.sleep(0.005)  # ~200 FPS kapasitesi
+                time.sleep(0.005)
                 
-            except Exception as e:
-                consecutive_errors += 1
-                if consecutive_errors > 5:
+            except:
+                errors += 1
+                if errors > 5:
                     self.connected = False
                 time.sleep(0.05)
     
     def start(self):
         self.running = True
-        self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
-        self.reader_thread.start()
+        threading.Thread(target=self._reader_loop, daemon=True).start()
     
     def stop(self):
         self.running = False
-        if self.reader_thread:
-            self.reader_thread.join(timeout=2)
         if self.cap:
-            try:
-                self.cap.release()
-            except:
-                pass
+            try: self.cap.release()
+            except: pass
     
     def get_frame(self):
         with self.frame_lock:
@@ -794,30 +614,16 @@ class RTSPStreamReader:
             return None, self.connected
     
     def is_stale(self, max_age=2.0):
-        if self.last_frame_time == 0:
-            return True
-        return time.time() - self.last_frame_time > max_age
-    
-    def get_status(self):
-        return {
-            'connected': self.connected,
-            'fps': round(self.fps, 1),
-            'error_count': self.error_count,
-            'reconnect_count': self.reconnect_count
-        }
-
+        return time.time() - self.last_frame_time > max_age if self.last_frame_time else True
 
 # ==========================================
-# 🔍 ULTRA HIZLI OCR WORKER
+# 🔍 OCR WORKER - HIZLI
 # ==========================================
 class OCRWorker(threading.Thread):
-    """Ultra hızlı plaka OCR işçisi"""
-    
     def __init__(self, worker_id):
         super().__init__()
         self.daemon = True
         self.worker_id = worker_id
-        self.processing = False
     
     def run(self):
         print(f"   >> OCR Worker #{self.worker_id} Hazır")
@@ -828,161 +634,129 @@ class OCRWorker(threading.Thread):
                 if task is None:
                     break
                 
-                self.processing = True
-                start_time = time.time()
-                
+                start = time.time()
                 self.process(*task)
-                
-                # İstatistik güncelle
-                elapsed_ms = (time.time() - start_time) * 1000
-                READ_STATS['times'].append(elapsed_ms)
-                
-                self.processing = False
+                READ_STATS['times'].append((time.time() - start) * 1000)
                 ocr_queue.task_done()
                 
             except queue.Empty:
                 continue
-            except Exception as e:
-                self.processing = False
-                try:
-                    ocr_queue.task_done()
-                except:
-                    pass
+            except:
+                try: ocr_queue.task_done()
+                except: pass
     
     def process(self, camera, crop_img, full_frame):
-        """Ultra hızlı plaka OCR işlemi - Sadece EasyOCR"""
+        """Hızlı OCR işlemi"""
         try:
             h, w = crop_img.shape[:2]
             if w < 40 or h < 12:
                 return
             
-            # Gece modu görüntü iyileştirme
-            enhanced_img = NightModeProcessor.enhance_plate_crop(crop_img)
+            # Görüntü iyileştir
+            enhanced = enhance_plate_crop(crop_img)
             
-            merged_text = ""
-            avg_conf = 0.0
-            used_engine = 'easyocr'
-            
-            # EasyOCR ile karakter tanıma
-            if GLOBAL_READER is not None:
-                try:
-                    results = GLOBAL_READER.readtext(
-                        enhanced_img, 
-                        detail=1, 
-                        batch_size=1,
-                        allowlist='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-                    )
-                    if results:
-                        texts = []
-                        confs = []
-                        # API'den gelen güven eşiğini kullan
-                        min_conf = PERF.ocr_confidence / 100.0  # 40 -> 0.40
-                        for (_, text, conf) in results:
-                            if conf < min_conf:
-                                continue
-                            texts.append(text)
-                            confs.append(conf)
-                        merged_text = ''.join(texts)
-                        avg_conf = sum(confs) / len(confs) if confs else 0
-                        OCR_STATUS['easyocr_reads'] += 1
-                except Exception as e:
-                    pass
-            
-            if len(merged_text) < 4:
+            if GLOBAL_READER is None:
                 return
             
-            # Plaka temizleme (Gelişmiş algoritma)
-            cleaned = TRPlateCleaner.clean(merged_text)
+            # OCR
+            results = GLOBAL_READER.readtext(
+                enhanced, 
+                detail=1, 
+                batch_size=1,
+                allowlist='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+            )
+            
+            if not results:
+                return
+            
+            texts = []
+            confs = []
+            min_conf = PERF.ocr_confidence / 100.0
+            
+            for (_, text, conf) in results:
+                if conf >= min_conf:
+                    texts.append(text)
+                    confs.append(conf)
+            
+            merged = ''.join(texts)
+            if len(merged) < 4:
+                return
+            
+            # Temizle
+            cleaned = TRPlateCleaner.clean(merged)
             if not cleaned:
                 return
             
             current_time = time.time()
             
-            # Spam kontrolü - API'den gelen cooldown değerini kullan
-            plate_cooldown = PERF.plate_cooldown
-            if (cleaned == camera.last_sent_plate and 
-                current_time - camera.last_sent_time < plate_cooldown):
+            # Spam kontrolü
+            cooldown = PERF.plate_cooldown
+            if cleaned == camera.last_sent_plate and current_time - camera.last_sent_time < cooldown:
                 return
             
-            # Benzerlik kontrolü (çok benzer plakalar için)
+            # Benzerlik kontrolü
             if camera.last_sent_plate:
-                similarity = TRPlateCleaner.similarity(cleaned, camera.last_sent_plate)
-                if similarity > 0.85 and current_time - camera.last_sent_time < (plate_cooldown / 2):
+                sim = TRPlateCleaner.similarity(cleaned, camera.last_sent_plate)
+                if sim > 0.85 and current_time - camera.last_sent_time < (cooldown / 2):
                     return
             
-            # Buffer ve oylama - API'den gelen onay sayısını kullan
+            # Oylama
             camera.plate_buffer.append(cleaned)
-            confirm_count = PERF.confirm_count  # API'den gelen değer
+            confirm = PERF.confirm_count
             
-            if len(camera.plate_buffer) >= confirm_count:
-                most_common, matches = Counter(camera.plate_buffer).most_common(1)[0]
+            if len(camera.plate_buffer) >= confirm:
+                most_common, count = Counter(camera.plate_buffer).most_common(1)[0]
                 
-                if matches >= confirm_count:
-                    # PLAKA KESİNLEŞTİ!
-                    read_time_ms = int((time.time() - current_time) * 1000 + sum(READ_STATS['times']) / max(len(READ_STATS['times']), 1))
-                    
-                    detector_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
-                    print(f"\n🚀 [{camera.camera_id}] PLAKA: {most_common} | Tespit: {detector_type} | OCR: {used_engine.upper()} | {read_time_ms}ms | Güven: %{int(avg_conf*100)}")
+                if count >= confirm:
+                    # PLAKA OKUNDU!
+                    avg_conf = sum(confs) / len(confs) if confs else 0
+                    print(f"\n🚀 [{camera.camera_id}] PLAKA: {most_common} | Güven: %{int(avg_conf*100)}")
                     
                     OCR_STATUS['total_reads'] += 1
+                    OCR_STATUS['easyocr_reads'] += 1
                     OCR_STATUS['last_ocr_result'] = most_common
                     OCR_STATUS['last_ocr_time'] = current_time
                     
-                    # Ortalama okuma süresi güncelle
                     if READ_STATS['times']:
                         OCR_STATUS['avg_read_time_ms'] = int(sum(READ_STATS['times']) / len(READ_STATS['times']))
                     
-                    # Dakikadaki okuma sayısı
                     READ_STATS['last_minute_reads'].append(current_time)
                     OCR_STATUS['reads_per_minute'] = len([t for t in READ_STATS['last_minute_reads'] if current_time - t < 60])
                     
-                    # Görüntü kaydet
+                    # Kaydet
                     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
                     filename = f"{most_common}_{ts}_{camera.camera_id}.jpg"
                     try:
-                        cv2.imwrite(os.path.join(IMAGE_FOLDER, filename), full_frame, 
-                                   [cv2.IMWRITE_JPEG_QUALITY, 85])
+                        cv2.imwrite(os.path.join(IMAGE_FOLDER, filename), full_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     except:
                         pass
                     
-                    # API'ye gönder (async)
-                    threading.Thread(
-                        target=camera.send_to_api, 
-                        args=(most_common, filename),
-                        daemon=True
-                    ).start()
+                    # API'ye gönder
+                    threading.Thread(target=camera.send_to_api, args=(most_common, filename), daemon=True).start()
                     
                     # State güncelle
                     camera.last_sent_plate = most_common
                     camera.last_sent_time = current_time
-                    camera.last_used_engine = used_engine
                     camera.plate_buffer.clear()
                     
-                    # Overlay güncelle
+                    # Overlay - KISA SÜRE
                     with buffer_lock:
                         if camera.camera_id in detection_overlays:
                             detection_overlays[camera.camera_id]['text'] = most_common
-                            detection_overlays[camera.camera_id]['timer'] = current_time + 4.0
-                            detection_overlays[camera.camera_id]['engine'] = used_engine
+                            detection_overlays[camera.camera_id]['timer'] = current_time + PERF.get('plate_display_time')
                 else:
-                    # Buffer'ı optimize et
                     if len(camera.plate_buffer) > 5:
                         camera.plate_buffer = camera.plate_buffer[-2:]
                     
-        except Exception as e:
+        except:
             pass
 
-
-# OCR Kuyruğu (Büyük buffer)
 ocr_queue = queue.Queue(maxsize=PERF.get('buffer_size') or 15)
-
 
 # ==========================================
 # 📷 KAMERA STREAM
 # ==========================================
 class CameraStream(threading.Thread):
-    """Ultra hızlı kamera stream yöneticisi"""
-    
     def __init__(self, slot):
         super().__init__()
         self.daemon = True
@@ -995,13 +769,10 @@ class CameraStream(threading.Thread):
         self.is_connected = False
         self.cap_lock = threading.Lock()
         
-        # Plaka state
         self.plate_buffer = []
         self.last_sent_plate = ""
         self.last_sent_time = 0
-        self.last_used_engine = 'easyocr'
         
-        # Frame sayaçları
         self.frame_count = 0
         self.skip_counter = 0
         self.fps = 0
@@ -1012,13 +783,9 @@ class CameraStream(threading.Thread):
     def _update_status_frame(self, text):
         res = PERF.get('resolution')
         img = np.zeros((res[1], res[0], 3), dtype=np.uint8)
-        cv2.putText(img, text, (res[0]//4, res[1]//2), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (100, 100, 100), 2)
-        cv2.putText(img, self.camera_id, (10, 30), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-        
+        cv2.putText(img, text, (res[0]//4, res[1]//2), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (100, 100, 100), 2)
+        cv2.putText(img, self.camera_id, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
         _, jpeg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, PERF.get('jpeg_quality')])
-        
         with buffer_lock:
             jpeg_buffers[self.camera_id] = jpeg.tobytes()
     
@@ -1049,13 +816,8 @@ class CameraStream(threading.Thread):
                 cam_type = self.config['type']
                 
                 if cam_type == 'WEBCAM':
-                    if str(src).isdigit():
-                        src = int(src)
-                    
-                    if sys.platform == 'win32':
-                        self.cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
-                    else:
-                        self.cap = cv2.VideoCapture(src)
+                    src = int(src) if str(src).isdigit() else src
+                    self.cap = cv2.VideoCapture(src, cv2.CAP_DSHOW) if sys.platform == 'win32' else cv2.VideoCapture(src)
                     
                     if self.cap.isOpened():
                         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -1065,22 +827,18 @@ class CameraStream(threading.Thread):
                         self.is_connected = True
                         return True
                 else:
-                    # RTSP
                     url = src
                     if self.config.get('rtsp_user'):
                         url = src.replace("rtsp://", f"rtsp://{self.config['rtsp_user']}:{self.config['rtsp_pass']}@")
                     
-                    print(f"[{self.camera_id}] RTSP Bağlanıyor...")
                     self.rtsp_reader = RTSPStreamReader(url, self.camera_id)
                     self.rtsp_reader.start()
                     
-                    for i in range(50):
+                    for _ in range(50):
                         time.sleep(0.1)
                         if self.rtsp_reader.connected:
                             self.is_connected = True
                             return True
-                    
-                    print(f"⏳ [{self.camera_id}] RTSP bağlantısı bekleniyor...")
                     return False
                     
             except Exception as e:
@@ -1089,22 +847,13 @@ class CameraStream(threading.Thread):
             self.is_connected = False
             return False
     
-    def send_to_api(self, plate, image_filename):
+    def send_to_api(self, plate, filename):
         try:
-            response = requests.post(
-                f"{API_URL}/api/log-plate",
-                json={
-                    "plate": plate,
-                    "confidence": 0.99,
-                    "camera_id": self.camera_id,
-                    "image_path": f"{API_URL}/images/{image_filename}"
-                },
-                timeout=2
-            )
-            if response.status_code == 200:
-                data = response.json()
-                if data.get("gate_opened"):
-                    print(f"   🚪 Kapı Açıldı!")
+            requests.post(f"{API_URL}/api/log-plate", json={
+                "plate": plate, "confidence": 0.99,
+                "camera_id": self.camera_id,
+                "image_path": f"{API_URL}/images/{filename}"
+            }, timeout=2)
         except:
             pass
     
@@ -1112,7 +861,6 @@ class CameraStream(threading.Thread):
         frame_skip = PERF.get('frame_skip')
         target_res = PERF.get('resolution')
         jpeg_quality = PERF.get('jpeg_quality')
-        night_threshold = PERF.get('night_mode_threshold')
         
         while self.running:
             if not self.config:
@@ -1122,41 +870,29 @@ class CameraStream(threading.Thread):
             if self.rtsp_reader:
                 if self.rtsp_reader.connected and not self.is_connected:
                     self.is_connected = True
-                    print(f"✅ [{self.camera_id}] RTSP Bağlantısı aktif!")
                     with buffer_lock:
-                        detection_overlays[self.camera_id] = {
-                            'boxes': [], 'text': '', 'timer': 0, 'engine': 'easyocr'
-                        }
+                        detection_overlays[self.camera_id] = {'boxes': [], 'text': '', 'timer': 0}
             
             if not self.is_connected and not self.rtsp_reader:
                 self._update_status_frame("BAĞLANIYOR...")
                 if not self._connect():
                     time.sleep(1)
                     continue
-                
                 with buffer_lock:
-                    detection_overlays[self.camera_id] = {
-                        'boxes': [], 'text': '', 'timer': 0, 'engine': 'easyocr'
-                    }
+                    detection_overlays[self.camera_id] = {'boxes': [], 'text': '', 'timer': 0}
             
-            # Frame oku
             frame = None
             
             if self.rtsp_reader:
                 frame, connected = self.rtsp_reader.get_frame()
-                
                 if not connected:
                     self._update_status_frame("BAĞLANTI KESİLDİ")
                     self.is_connected = False
                     time.sleep(0.05)
                     continue
-                
                 if frame is None:
-                    if self.rtsp_reader.is_stale(3.0):
-                        self._update_status_frame("FRAME BEKLENİYOR")
                     time.sleep(0.01)
                     continue
-                    
             elif self.cap:
                 with self.cap_lock:
                     if self.cap and self.cap.isOpened():
@@ -1170,26 +906,19 @@ class CameraStream(threading.Thread):
             
             self.frame_count += 1
             
-            # FPS hesapla
             elapsed = time.time() - self.fps_start_time
             if elapsed >= 1.0:
                 self.fps = self.frame_count / elapsed
                 self.frame_count = 0
                 self.fps_start_time = time.time()
             
-            # Frame skip (TURBO modda 0)
             if frame_skip > 0:
                 self.skip_counter += 1
                 if self.skip_counter < frame_skip:
                     continue
                 self.skip_counter = 0
             
-            # Resize
             frame = cv2.resize(frame, target_res, interpolation=cv2.INTER_NEAREST)
-            
-            # Gece modu kontrolü ve iyileştirme
-            if NightModeProcessor.is_dark_image(frame, night_threshold):
-                frame = NightModeProcessor.enhance_night_image(frame)
             
             with buffer_lock:
                 raw_frames[self.camera_id] = frame.copy()
@@ -1200,153 +929,35 @@ class CameraStream(threading.Thread):
                 boxes = overlay_data.get('boxes', [])
                 plate_text = overlay_data.get('text', '')
                 timer = overlay_data.get('timer', 0)
-                engine = overlay_data.get('engine', 'easyocr')
                 
+                # SADECE tespit edilen plaka kutularını çiz
                 for (x1, y1, x2, y2) in boxes:
                     cv2.rectangle(display_frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
                 
+                # Plaka metni göster - KISA SÜRE
                 if plate_text and time.time() < timer:
                     h, w = display_frame.shape[:2]
-                    remaining = timer - time.time()
-                    elapsed = 4.0 - remaining
-                    
-                    anim_scale = 1.0
-                    if elapsed < 0.3:
-                        anim_scale = elapsed / 0.3
-                    elif remaining < 0.5:
-                        anim_scale = remaining / 0.5
-                    
-                    if anim_scale > 0.1:
-                        draw_digital_plate(display_frame, plate_text, w // 2, h - 60, 
-                                         scale=1.0 * anim_scale, ocr_engine=engine)
+                    draw_digital_plate(display_frame, plate_text, w // 2, h - 50)
                 
-                # Kamera adı ve FPS
+                # Kamera bilgisi
                 if self.config:
-                    fps_text = f"{self.config['name']} | {int(self.fps)} FPS"
-                    cv2.putText(display_frame, fps_text, (10, 25),
+                    cv2.putText(display_frame, f"{self.config['name']} | {int(self.fps)} FPS", (10, 25),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
                 
-                # Tespit motoru göstergesi
-                detector_text = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
-                detector_color = (0, 200, 0) if OPENVINO_AVAILABLE else (255, 200, 0)
-                cv2.putText(display_frame, detector_text, (target_res[0] - 100, 25),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, detector_color, 1)
+                # Motor göstergesi
+                det_text = "VINO" if OPENVINO_AVAILABLE else "YOLO"
+                cv2.putText(display_frame, det_text, (target_res[0] - 60, 25),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 200, 0), 1)
                 
                 _, jpeg = cv2.imencode('.jpg', display_frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
                 jpeg_buffers[self.camera_id] = jpeg.tobytes()
             
-            time.sleep(0.001)  # Minimum gecikme
-
-
-# ==========================================
-# 🔍 OpenVINO PLAKA TESPİT FONKSİYONU
-# ==========================================
-def detect_plates_openvino(frame, conf_threshold=0.15):
-    """OpenVINO ile plaka tespiti"""
-    if not OPENVINO_AVAILABLE or OPENVINO_COMPILED is None:
-        return []
-    
-    try:
-        # Input shape al
-        input_layer = OPENVINO_COMPILED.input(0)
-        n, c, h, w = input_layer.shape
-        
-        # Orijinal boyutları sakla
-        orig_h, orig_w = frame.shape[:2]
-        
-        # Resize ve normalize
-        resized = cv2.resize(frame, (w, h))
-        # BGR -> RGB ve HWC -> CHW
-        input_image = resized.transpose(2, 0, 1)  # HWC to CHW
-        input_image = input_image.astype(np.float32) / 255.0
-        input_image = np.expand_dims(input_image, axis=0)  # Add batch dimension
-        
-        # Inference
-        result = OPENVINO_COMPILED([input_image])
-        output = result[OPENVINO_COMPILED.output(0)]
-        
-        # YOLOv8 output format: [batch, 84, 8400] veya [batch, 5, 8400]
-        # 84 = 4 (bbox) + 80 (classes) veya sadece 1 class için 5 = 4 + 1
-        predictions = output[0]
-        
-        # Transpose if needed (8400, 5) formatına getir
-        if predictions.shape[0] < predictions.shape[1]:
-            predictions = predictions.T
-        
-        boxes = []
-        
-        for pred in predictions:
-            # YOLOv8 format: [x_center, y_center, width, height, conf, ...]
-            if len(pred) >= 5:
-                x_center, y_center, width, height = pred[:4]
-                confidence = pred[4] if len(pred) == 5 else max(pred[4:])
-                
-                if confidence > conf_threshold:
-                    # Koordinatları orijinal boyuta dönüştür
-                    x1 = int((x_center - width/2) * orig_w / w)
-                    y1 = int((y_center - height/2) * orig_h / h)
-                    x2 = int((x_center + width/2) * orig_w / w)
-                    y2 = int((y_center + height/2) * orig_h / h)
-                    
-                    # Sınırları kontrol et
-                    x1 = max(0, x1)
-                    y1 = max(0, y1)
-                    x2 = min(orig_w, x2)
-                    y2 = min(orig_h, y2)
-                    
-                    if x2 > x1 and y2 > y1:
-                        boxes.append((x1, y1, x2, y2, float(confidence)))
-        
-        # NMS uygula
-        if boxes:
-            boxes = apply_nms(boxes, iou_threshold=0.5)
-        
-        return boxes
-        
-    except Exception as e:
-        print(f"OpenVINO tespit hatası: {e}")
-        return []
-
-def apply_nms(boxes, iou_threshold=0.5):
-    """Non-Maximum Suppression uygula"""
-    if len(boxes) == 0:
-        return []
-    
-    # Confidence'a göre sırala
-    boxes = sorted(boxes, key=lambda x: x[4], reverse=True)
-    
-    selected = []
-    while boxes:
-        current = boxes.pop(0)
-        selected.append(current)
-        
-        boxes = [box for box in boxes if calculate_iou(current[:4], box[:4]) < iou_threshold]
-    
-    return selected
-
-def calculate_iou(box1, box2):
-    """IoU hesapla"""
-    x1 = max(box1[0], box2[0])
-    y1 = max(box1[1], box2[1])
-    x2 = min(box1[2], box2[2])
-    y2 = min(box1[3], box2[3])
-    
-    intersection = max(0, x2 - x1) * max(0, y2 - y1)
-    
-    area1 = (box1[2] - box1[0]) * (box1[3] - box1[1])
-    area2 = (box2[2] - box2[0]) * (box2[3] - box2[1])
-    
-    union = area1 + area2 - intersection
-    
-    return intersection / union if union > 0 else 0
-
+            time.sleep(0.001)
 
 # ==========================================
 # 🔍 MERKEZ DEDEKTÖR - ULTRA HIZLI
 # ==========================================
 class CentralDetector(threading.Thread):
-    """Ultra hızlı merkezi plaka tespit - OpenVINO veya YOLO"""
-    
     def __init__(self):
         super().__init__()
         self.daemon = True
@@ -1354,9 +965,6 @@ class CentralDetector(threading.Thread):
         self.prev_frames = {}
         self.roi_cache = {}
         self.roi_last_check = 0
-        self.detection_count = 0
-        self.detection_fps = 0
-        self.fps_start_time = time.time()
     
     def load_roi_settings(self):
         try:
@@ -1367,40 +975,37 @@ class CentralDetector(threading.Thread):
         except:
             pass
     
-    def get_roi_for_camera(self, cam_id):
+    def get_roi(self, cam_id):
         try:
             slot = int(cam_id.split("-")[1])
             if slot in self.roi_cache:
                 roi_data = self.roi_cache[slot]
                 if roi_data.get('enabled') and roi_data.get('roi'):
                     roi = roi_data['roi']
-                    if roi.get('x1') is not None and roi.get('x2') is not None:
-                        if roi['x2'] > roi['x1'] and roi['y2'] > roi['y1']:
-                            return roi
+                    if roi.get('x2', 0) > roi.get('x1', 0) and roi.get('y2', 0) > roi.get('y1', 0):
+                        return roi
         except:
             pass
         return None
     
     def run(self):
-        detector_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
-        print(f">> Merkez Dedektör Başlatıldı ({detector_type} - ULTRA HIZLI)")
+        det_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
+        print(f">> Merkez Dedektör Başlatıldı ({det_type})")
         
         detection_interval = PERF.get('detection_interval')
         motion_threshold = PERF.get('motion_threshold')
-        yolo_conf = PERF.get('yolo_conf')
-        yolo_imgsz = PERF.get('yolo_imgsz')
+        vino_conf = PERF.get('vino_conf')
         
         self.load_roi_settings()
         
         while True:
-            current_time = time.time()
-            elapsed = current_time - self.last_detection
+            now = time.time()
             
-            if elapsed < detection_interval:
+            if now - self.last_detection < detection_interval:
                 time.sleep(0.001)
                 continue
             
-            self.last_detection = current_time
+            self.last_detection = now
             
             with buffer_lock:
                 active_cams = list(raw_frames.items())
@@ -1409,36 +1014,25 @@ class CentralDetector(threading.Thread):
                 time.sleep(0.005)
                 continue
             
-            # ROI yenile (15 sn)
-            if current_time - self.roi_last_check > 15:
+            # ROI yenile
+            if now - self.roi_last_check > 15:
                 self.load_roi_settings()
-                self.roi_last_check = current_time
+                self.roi_last_check = now
             
-            # Her kamerayı işle
             for cam_id, frame in active_cams:
                 try:
-                    self._process_camera(cam_id, frame, motion_threshold, yolo_conf, yolo_imgsz)
+                    self._process_camera(cam_id, frame, motion_threshold, vino_conf)
                 except:
                     pass
             
-            # Detection FPS hesapla
-            self.detection_count += 1
-            det_elapsed = time.time() - self.fps_start_time
-            if det_elapsed >= 1.0:
-                self.detection_fps = self.detection_count / det_elapsed
-                self.detection_count = 0
-                self.fps_start_time = time.time()
-            
-            # Bellek temizliği (60 saniyede bir)
-            if int(current_time) % 60 == 0:
+            # Bellek temizliği
+            if int(now) % 60 == 0:
                 gc.collect()
     
-    def _process_camera(self, cam_id, frame, motion_threshold, yolo_conf, yolo_imgsz):
-        """Ultra hızlı kamera işleme - OpenVINO veya YOLO"""
-        
-        # Hareket algılama (düşük çözünürlükte)
-        small_frame = cv2.resize(frame, (128, 96), interpolation=cv2.INTER_NEAREST)
-        gray = cv2.cvtColor(small_frame, cv2.COLOR_BGR2GRAY)
+    def _process_camera(self, cam_id, frame, motion_threshold, vino_conf):
+        # Hareket algılama
+        small = cv2.resize(frame, (128, 96), interpolation=cv2.INTER_NEAREST)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         gray = cv2.GaussianBlur(gray, (5, 5), 0)
         
         if cam_id not in self.prev_frames:
@@ -1447,42 +1041,38 @@ class CentralDetector(threading.Thread):
         
         delta = cv2.absdiff(self.prev_frames[cam_id], gray)
         thresh = cv2.threshold(delta, 20, 255, cv2.THRESH_BINARY)[1]
-        motion_level = np.count_nonzero(thresh)
+        motion = np.count_nonzero(thresh)
         self.prev_frames[cam_id] = gray
         
-        # Hareket eşiği
-        scaled_threshold = motion_threshold // 12
-        if motion_level < scaled_threshold:
+        # Hareket yoksa kutuları temizle
+        if motion < motion_threshold // 12:
             with buffer_lock:
                 if cam_id in detection_overlays:
                     detection_overlays[cam_id]['boxes'] = []
             return
         
-        # ROI kontrolü
-        roi = self.get_roi_for_camera(cam_id)
-        detection_frame = frame
+        # ROI
+        roi = self.get_roi(cam_id)
+        det_frame = frame
         roi_offset = (0, 0)
         
         if roi:
-            frame_h, frame_w = frame.shape[:2]
-            scale_x = frame_w / 640.0
-            scale_y = frame_h / 480.0
-            
-            rx1 = int(max(0, roi['x1'] * scale_x))
-            ry1 = int(max(0, roi['y1'] * scale_y))
-            rx2 = int(min(frame_w, roi['x2'] * scale_x))
-            ry2 = int(min(frame_h, roi['y2'] * scale_y))
+            fh, fw = frame.shape[:2]
+            sx, sy = fw / 640.0, fh / 480.0
+            rx1 = int(max(0, roi['x1'] * sx))
+            ry1 = int(max(0, roi['y1'] * sy))
+            rx2 = int(min(fw, roi['x2'] * sx))
+            ry2 = int(min(fh, roi['y2'] * sy))
             
             if rx2 > rx1 + 40 and ry2 > ry1 + 20:
-                detection_frame = frame[ry1:ry2, rx1:rx2]
+                det_frame = frame[ry1:ry2, rx1:rx2]
                 roi_offset = (rx1, ry1)
         
-        # Plaka tespiti - OpenVINO veya YOLO
+        # PLAKA TESPİTİ
         boxes_found = []
         
         if OPENVINO_AVAILABLE:
-            # OpenVINO ile tespit
-            detections = detect_plates_openvino(detection_frame, conf_threshold=yolo_conf)
+            detections = detect_plates_openvino_fast(det_frame, conf_threshold=vino_conf)
             for det in detections:
                 x1, y1, x2, y2, conf = det
                 x1 += roi_offset[0]
@@ -1490,27 +1080,23 @@ class CentralDetector(threading.Thread):
                 x2 += roi_offset[0]
                 y2 += roi_offset[1]
                 
-                if (x2 - x1) < 25 or (y2 - y1) < 10:
+                if (x2 - x1) < 30 or (y2 - y1) < 10:
                     continue
                 
                 boxes_found.append((x1, y1, x2, y2))
                 
-                # Plaka crop
-                pad = 5
-                cy1 = max(0, y1 - pad)
-                cy2 = min(frame.shape[0], y2 + pad)
-                cx1 = max(0, x1 - pad)
-                cx2 = min(frame.shape[1], x2 + pad)
-                
+                # Crop ve OCR kuyruğuna ekle
+                pad = 3
+                cy1, cy2 = max(0, y1-pad), min(frame.shape[0], y2+pad)
+                cx1, cx2 = max(0, x1-pad), min(frame.shape[1], x2+pad)
                 crop = frame[cy1:cy2, cx1:cx2].copy()
                 
                 if crop.size > 0 and ocr_queue.qsize() < PERF.get('buffer_size'):
                     cam_obj = None
-                    for engine in engines:
-                        if engine.camera_id == cam_id:
-                            cam_obj = engine
+                    for e in engines:
+                        if e.camera_id == cam_id:
+                            cam_obj = e
                             break
-                    
                     if cam_obj:
                         try:
                             ocr_queue.put_nowait((cam_obj, crop, frame.copy()))
@@ -1518,56 +1104,41 @@ class CentralDetector(threading.Thread):
                             pass
         
         elif GLOBAL_YOLO is not None:
-            # YOLO ile tespit (fallback)
-            results = GLOBAL_YOLO(
-                detection_frame, 
-                conf=yolo_conf, 
-                classes=TARGET_CLASSES, 
-                imgsz=yolo_imgsz,
-                verbose=False,
-                half=HARDWARE.has_cuda
-            )
-            
+            results = GLOBAL_YOLO(det_frame, conf=vino_conf, classes=[0], imgsz=640, verbose=False)
             for r in results:
                 for box in r.boxes.xyxy.cpu().numpy():
                     x1, y1, x2, y2 = map(int, box[:4])
-                    
                     x1 += roi_offset[0]
                     y1 += roi_offset[1]
                     x2 += roi_offset[0]
                     y2 += roi_offset[1]
                     
-                    if (x2 - x1) < 25 or (y2 - y1) < 10:
+                    if (x2 - x1) < 30 or (y2 - y1) < 10:
                         continue
                     
                     boxes_found.append((x1, y1, x2, y2))
                     
-                    # Plaka crop
-                    pad = 5
-                    cy1 = max(0, y1 - pad)
-                    cy2 = min(frame.shape[0], y2 + pad)
-                    cx1 = max(0, x1 - pad)
-                    cx2 = min(frame.shape[1], x2 + pad)
-                    
+                    pad = 3
+                    cy1, cy2 = max(0, y1-pad), min(frame.shape[0], y2+pad)
+                    cx1, cx2 = max(0, x1-pad), min(frame.shape[1], x2+pad)
                     crop = frame[cy1:cy2, cx1:cx2].copy()
                     
                     if crop.size > 0 and ocr_queue.qsize() < PERF.get('buffer_size'):
                         cam_obj = None
-                        for engine in engines:
-                            if engine.camera_id == cam_id:
-                                cam_obj = engine
+                        for e in engines:
+                            if e.camera_id == cam_id:
+                                cam_obj = e
                                 break
-                        
                         if cam_obj:
                             try:
                                 ocr_queue.put_nowait((cam_obj, crop, frame.copy()))
                             except queue.Full:
                                 pass
         
+        # Kutuları güncelle - SADECE tespit varsa
         with buffer_lock:
             if cam_id in detection_overlays:
                 detection_overlays[cam_id]['boxes'] = boxes_found
-
 
 # ==========================================
 # 🌐 FLASK API
@@ -1576,12 +1147,9 @@ def generate_mjpeg(camera_id):
     while True:
         with buffer_lock:
             data = jpeg_buffers.get(camera_id)
-        
         if data:
-            yield (b'--frame\r\n'
-                   b'Content-Type: image/jpeg\r\n\r\n' + data + b'\r\n')
-        
-        time.sleep(0.025)  # ~40 FPS stream
+            yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + data + b'\r\n')
+        time.sleep(0.025)
 
 @app.route('/video_feed/<camera_id>')
 def video_feed(camera_id):
@@ -1593,93 +1161,54 @@ def serve_image(filename):
 
 @app.route('/health')
 def health_check():
-    detector_type = "openvino" if OPENVINO_AVAILABLE else "yolo"
     return jsonify({
-        'status': 'ok',
-        'version': 'v81.0 OpenVINO',
-        'cameras': len([e for e in engines if e.is_connected]),
-        'mode': PERF.current_mode,
-        'hardware': HARDWARE.device,
-        'detector': detector_type,
-        'ocr_engine': OCR_STATUS['current_engine']
+        'status': 'ok', 'version': 'v81.1',
+        'detector': 'openvino' if OPENVINO_AVAILABLE else 'yolo',
+        'cameras': len([e for e in engines if e.is_connected])
     })
 
 @app.route('/ocr-status')
 def ocr_status():
-    """OCR durumu API - Dashboard için"""
     return jsonify({
-        'current_engine': OCR_STATUS['current_engine'],
+        'current_engine': 'easyocr',
         'easyocr_status': OCR_STATUS['easyocr_status'],
         'openvino_status': OCR_STATUS['openvino_status'],
         'openvino_available': OPENVINO_AVAILABLE,
         'total_reads': OCR_STATUS['total_reads'],
-        'easyocr_reads': OCR_STATUS['easyocr_reads'],
-        'last_result': OCR_STATUS['last_ocr_result'],
-        'last_time': OCR_STATUS['last_ocr_time'],
-        'engine_loaded': OCR_STATUS['engine_loaded'],
         'avg_read_time_ms': OCR_STATUS['avg_read_time_ms'],
-        'reads_per_minute': OCR_STATUS['reads_per_minute'],
-        # Kurulum durumu
-        'easyocr_installed': EASYOCR_AVAILABLE
+        'reads_per_minute': OCR_STATUS['reads_per_minute']
     })
 
 @app.route('/stats')
 def system_stats():
-    """Sistem istatistikleri"""
     return jsonify({
-        'ocr': {
-            'engine': OCR_STATUS['current_engine'],
-            'total_reads': OCR_STATUS['total_reads'],
-            'avg_read_time_ms': OCR_STATUS['avg_read_time_ms'],
-            'reads_per_minute': OCR_STATUS['reads_per_minute']
-        },
-        'detector': {
-            'type': 'openvino' if OPENVINO_AVAILABLE else 'yolo',
-            'status': 'active' if (OPENVINO_AVAILABLE or GLOBAL_YOLO is not None) else 'inactive'
-        },
-        'cameras': {
-            cam.camera_id: {
-                'connected': cam.is_connected,
-                'fps': round(cam.fps, 1),
-                'last_plate': cam.last_sent_plate
-            } for cam in engines
-        },
-        'performance': {
-            'mode': PERF.current_mode,
-            'detection_interval_ms': int(PERF.get('detection_interval') * 1000),
-            'ocr_workers': PERF.get('ocr_workers')
-        }
+        'detector': 'openvino' if OPENVINO_AVAILABLE else 'yolo',
+        'total_reads': OCR_STATUS['total_reads'],
+        'cameras': {e.camera_id: {'connected': e.is_connected, 'fps': round(e.fps, 1)} for e in engines}
     })
-
 
 # ==========================================
 # 🔄 KONFİGÜRASYON DİNLEYİCİ
 # ==========================================
 def config_listener(streams):
-    last_perf_check = 0
-    
+    last_perf = 0
     while True:
         try:
             res = requests.get(f"{API_URL}/api/cameras", timeout=2)
             if res.status_code == 200:
                 cams = res.json()
                 slot_map = {1: None, 2: None, 3: None, 4: None}
-                
                 for cam in cams:
                     slot_map[cam['slot']] = cam
-                
                 for stream in streams:
                     stream.update_config(slot_map[stream.slot_id])
             
-            if time.time() - last_perf_check > 15:
+            if time.time() - last_perf > 15:
                 PERF.reload()
-                last_perf_check = time.time()
-                
+                last_perf = time.time()
         except:
             pass
-        
         time.sleep(3)
-
 
 # ==========================================
 # 🚀 BAŞLATICI
@@ -1687,37 +1216,31 @@ def config_listener(streams):
 engines = []
 
 if __name__ == "__main__":
-    print("\n>> 4. OCR Workers Başlatılıyor...")
-    
-    ocr_worker_count = PERF.get('ocr_workers')
-    for i in range(ocr_worker_count):
+    print("\n>> 3. OCR Workers Başlatılıyor...")
+    ocr_workers = PERF.get('ocr_workers')
+    for i in range(ocr_workers):
         OCRWorker(i + 1).start()
     
-    print("\n>> 5. Kamera Stream'leri Başlatılıyor (4 Slot)...")
-    
+    print("\n>> 4. Kamera Streamleri Başlatılıyor...")
     for i in range(4):
         cam = CameraStream(i + 1)
         cam.start()
         engines.append(cam)
     
-    print("\n>> 6. Merkez Dedektör Başlatılıyor...")
+    print("\n>> 5. Merkez Dedektör Başlatılıyor...")
     CentralDetector().start()
     
-    print("\n>> 7. Konfigürasyon Dinleyici Başlatılıyor...")
+    print("\n>> 6. Konfigürasyon Dinleyici...")
     threading.Thread(target=config_listener, args=(engines,), daemon=True).start()
     
-    detector_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO (Fallback)"
+    det_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
     
     print("\n" + "="*60)
-    print("   ✅ EvoSmart LPR v81.0 - OpenVINO TİCARİ SÜRÜM HAZIR")
-    print(f"   📊 Performans: {PERF.current_mode.upper()}")
-    print(f"   🖥️ Donanım: {HARDWARE.device.upper()}")
-    print(f"   🔧 OCR Workers: {ocr_worker_count}")
-    print(f"   🎯 Tespit Motoru: {detector_type}")
-    print(f"   👁️ OCR Motoru: EasyOCR")
-    print(f"   📡 EasyOCR: {OCR_STATUS['easyocr_status']}")
-    print(f"   📡 OpenVINO: {OCR_STATUS['openvino_status']}")
-    print(f"   ⚡ Detection Interval: {int(PERF.get('detection_interval')*1000)}ms")
+    print("   ✅ EvoSmart LPR v81.1 - ULTRA HIZLI SÜRÜM HAZIR")
+    print(f"   🎯 Tespit: {det_type}")
+    print(f"   🔤 OCR: EasyOCR")
+    print(f"   ⚡ Interval: {int(PERF.get('detection_interval')*1000)}ms")
+    print(f"   📊 Mod: {PERF.current_mode.upper()}")
     print("="*60 + "\n")
     
     app.run(host="0.0.0.0", port=5001, debug=False, use_reloader=False, threaded=True)
