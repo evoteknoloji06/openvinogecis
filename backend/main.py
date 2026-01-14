@@ -29,10 +29,8 @@ def check_ocr_installation():
     result = {
         'easyocr_installed': False,
         'easyocr_version': None,
-        'paddleocr_installed': False,
-        'paddleocr_version': None,
-        'paddlepaddle_installed': False,
-        'paddlepaddle_version': None
+        'openvino_installed': False,
+        'openvino_version': None
     }
     
     try:
@@ -43,16 +41,9 @@ def check_ocr_installation():
         pass
     
     try:
-        import paddleocr
-        result['paddleocr_installed'] = True
-        result['paddleocr_version'] = getattr(paddleocr, '__version__', 'unknown')
-    except ImportError:
-        pass
-    
-    try:
-        import paddle
-        result['paddlepaddle_installed'] = True
-        result['paddlepaddle_version'] = getattr(paddle, '__version__', 'unknown')
+        import openvino
+        result['openvino_installed'] = True
+        result['openvino_version'] = getattr(openvino, '__version__', 'unknown')
     except ImportError:
         pass
     
@@ -62,8 +53,7 @@ def check_ocr_installation():
 OCR_INSTALL_STATUS = check_ocr_installation()
 print(f"📦 OCR Kurulum Durumu:")
 print(f"   EasyOCR: {'✅ v' + str(OCR_INSTALL_STATUS['easyocr_version']) if OCR_INSTALL_STATUS['easyocr_installed'] else '❌ Kurulu Değil'}")
-print(f"   PaddleOCR: {'✅ v' + str(OCR_INSTALL_STATUS['paddleocr_version']) if OCR_INSTALL_STATUS['paddleocr_installed'] else '❌ Kurulu Değil'}")
-print(f"   PaddlePaddle: {'✅ v' + str(OCR_INSTALL_STATUS['paddlepaddle_version']) if OCR_INSTALL_STATUS['paddlepaddle_installed'] else '❌ Kurulu Değil'}")
+print(f"   OpenVINO: {'✅ v' + str(OCR_INSTALL_STATUS['openvino_version']) if OCR_INSTALL_STATUS['openvino_installed'] else '❌ Kurulu Değil'}")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -638,30 +628,24 @@ def get_ocr_status():
     
     # Durum belirleme
     easyocr_status = 'ready' if OCR_INSTALL_STATUS['easyocr_installed'] else 'not_installed'
-    paddle_status = 'ready' if (OCR_INSTALL_STATUS['paddleocr_installed'] and OCR_INSTALL_STATUS['paddlepaddle_installed']) else 'not_installed'
+    openvino_status = 'ready' if OCR_INSTALL_STATUS['openvino_installed'] else 'not_installed'
     
     return {
         'current_engine': current_engine,
         'easyocr_installed': OCR_INSTALL_STATUS['easyocr_installed'],
         'easyocr_version': OCR_INSTALL_STATUS['easyocr_version'],
         'easyocr_status': easyocr_status,
-        'paddle_installed': OCR_INSTALL_STATUS['paddleocr_installed'] and OCR_INSTALL_STATUS['paddlepaddle_installed'],
-        'paddleocr_version': OCR_INSTALL_STATUS['paddleocr_version'],
-        'paddlepaddle_version': OCR_INSTALL_STATUS['paddlepaddle_version'],
-        'paddle_status': paddle_status,
-        'paddle_models_ready': OCR_INSTALL_STATUS['paddleocr_installed'],
+        'openvino_installed': OCR_INSTALL_STATUS['openvino_installed'],
+        'openvino_version': OCR_INSTALL_STATUS['openvino_version'],
+        'openvino_status': openvino_status,
         # İstatistikler (detector çalışmıyorsa 0)
         'total_reads': 0,
         'easyocr_reads': 0,
-        'paddle_reads': 0,
         'avg_read_time_ms': 0,
         'reads_per_minute': 0,
         'last_result': '',
         'last_time': 0,
-        'engine_loaded': current_engine if (
-            (current_engine == 'easyocr' and OCR_INSTALL_STATUS['easyocr_installed']) or
-            (current_engine == 'paddleocr' and OCR_INSTALL_STATUS['paddleocr_installed'])
-        ) else None
+        'engine_loaded': current_engine if OCR_INSTALL_STATUS['easyocr_installed'] else None
     }
 
 # ROI (Plaka Okuma Alanı) API'leri

@@ -14,5 +14,6 @@ xlsxwriter
 
 # OCR Motorları
 easyocr
-paddlepaddle
-paddleocr
+
+# OpenVINO Runtime
+openvino>=2024.0.0
