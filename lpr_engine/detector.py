@@ -1,12 +1,13 @@
 """
-EvoSmart LPR v80.0 - TİCARİ SÜRÜM ULTRA
-========================================
+EvoSmart LPR v81.0 - OpenVINO TİCARİ SÜRÜM
+==========================================
 🚀 ULTRA HIZ - Saniyede 30+ plaka okuma kapasitesi
 🎯 YÜKSEK DOĞRULUK - Gelişmiş Türk plaka algoritması
 🌙 GECE MODU - Düşük ışık optimizasyonu
 🏃 HAREKETLİ OKUMA - Hareket halindeki araçları okur
 ⚡ SIFIR GECİKME - Arka arkaya araç girişi desteği
-🔧 TEK MOTOR - Seçilen OCR motoru aktif (varsayılan: EasyOCR)
+🔧 OpenVINO - Yüksek performanslı plaka tespiti
+🔤 EasyOCR - Karakter tanıma motoru
 
 Performans Özellikleri:
 - Frame skip: 0 (her frame işlenir)
@@ -14,6 +15,7 @@ Performans Özellikleri:
 - Paralel OCR workers
 - Akıllı plaka cache sistemi
 - Gece modu görüntü işleme
+- OpenVINO ile optimize edilmiş tespit
 """
 
 import cv2
@@ -41,11 +43,6 @@ os.environ["OPENCV_LOG_LEVEL"] = "SILENT"
 os.environ["OPENCV_VIDEOIO_DEBUG"] = "0"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
-os.environ["FLAGS_call_stack_level"] = "0"
-os.environ["GLOG_minloglevel"] = "2"
-
-logging.getLogger('ppocr').setLevel(logging.ERROR)
-logging.getLogger('paddle').setLevel(logging.ERROR)
 
 # ==========================================
 # 🔧 YAPILANDIRMA
@@ -56,12 +53,12 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_FILE_PATH))
 IMAGE_FOLDER = os.path.join(PROJECT_ROOT, 'captured_images')
 DATA_DIR = os.path.join(PROJECT_ROOT, 'data')
 MODELS_DIR = os.path.join(PROJECT_ROOT, 'models')
+VINO_MODEL_DIR = os.path.join(os.path.dirname(CURRENT_FILE_PATH), 'vinomodel')
 
 for d in [IMAGE_FOLDER, DATA_DIR, MODELS_DIR]:
     os.makedirs(d, exist_ok=True)
 
 from flask import Flask, Response, send_from_directory, jsonify
-from ultralytics import YOLO
 
 app = Flask(__name__)
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
@@ -72,13 +69,11 @@ logging.getLogger('werkzeug').setLevel(logging.ERROR)
 OCR_STATUS = {
     'current_engine': 'easyocr',
     'easyocr_status': 'not_loaded',
-    'paddle_status': 'not_loaded',
-    'paddle_models_ready': False,
+    'openvino_status': 'not_loaded',
     'last_ocr_time': 0,
     'last_ocr_result': '',
     'total_reads': 0,
     'easyocr_reads': 0,
-    'paddle_reads': 0,
     'engine_loaded': None,
     'avg_read_time_ms': 0,
     'reads_per_minute': 0
@@ -236,36 +231,88 @@ buffer_lock = threading.RLock()
 # 📦 MODEL YÜKLEME
 # ==========================================
 print("\n" + "="*60)
-print("   EvoSmart LPR v80.0 - TİCARİ SÜRÜM ULTRA")
+print("   EvoSmart LPR v81.0 - OpenVINO TİCARİ SÜRÜM")
 print("="*60)
 
-# YOLO Model
-print("\n>> 1. YOLO Model Yükleniyor...")
-MODEL_PATH = os.path.join(PROJECT_ROOT, 'lpr_engine', 'plate_model.pt')
-if not os.path.exists(MODEL_PATH):
-    MODEL_PATH = os.path.join(PROJECT_ROOT, 'plate_model.pt')
-if not os.path.exists(MODEL_PATH):
-    MODEL_PATH = os.path.join(MODELS_DIR, 'plate_model.pt')
+# OpenVINO Model Yükleme
+print("\n>> 1. OpenVINO Model Yükleniyor...")
+OPENVINO_MODEL = None
+OPENVINO_COMPILED = None
+OPENVINO_AVAILABLE = False
 
-if os.path.exists(MODEL_PATH):
-    print(f"   📁 Özel model: {os.path.basename(MODEL_PATH)}")
-    GLOBAL_YOLO = YOLO(MODEL_PATH)
-    TARGET_CLASSES = [0]
-    print("   ✅ Plaka Modeli Aktif")
-else:
-    print("   ⚠️ Özel model bulunamadı, yolov8n kullanılıyor")
-    GLOBAL_YOLO = YOLO("yolov8n.pt")
-    TARGET_CLASSES = [2, 3]
+try:
+    from openvino import Core
+    
+    # OpenVINO model dosyalarını kontrol et
+    vino_xml = os.path.join(VINO_MODEL_DIR, 'license_plate_detector.xml')
+    vino_bin = os.path.join(VINO_MODEL_DIR, 'license_plate_detector.bin')
+    
+    if os.path.exists(vino_xml) and os.path.exists(vino_bin):
+        print(f"   📁 OpenVINO model: {vino_xml}")
+        
+        # OpenVINO Core oluştur
+        ie = Core()
+        
+        # Modeli oku
+        OPENVINO_MODEL = ie.read_model(model=vino_xml, weights=vino_bin)
+        
+        # Modeli derle (CPU veya GPU)
+        available_devices = ie.available_devices
+        print(f"   🖥️ Kullanılabilir cihazlar: {available_devices}")
+        
+        # GPU varsa GPU, yoksa CPU kullan
+        target_device = 'GPU' if 'GPU' in available_devices else 'CPU'
+        OPENVINO_COMPILED = ie.compile_model(model=OPENVINO_MODEL, device_name=target_device)
+        
+        OPENVINO_AVAILABLE = True
+        OCR_STATUS['openvino_status'] = 'ready'
+        print(f"   ✅ OpenVINO Model Yüklendi ({target_device})")
+    else:
+        print(f"   ⚠️ OpenVINO model dosyaları bulunamadı: {VINO_MODEL_DIR}")
+        OCR_STATUS['openvino_status'] = 'model_not_found'
+        
+except ImportError as e:
+    print(f"   ❌ OpenVINO kurulu değil: {e}")
+    OCR_STATUS['openvino_status'] = 'not_installed'
+except Exception as e:
+    print(f"   ❌ OpenVINO yükleme hatası: {e}")
+    OCR_STATUS['openvino_status'] = f'error: {str(e)[:50]}'
 
-if HARDWARE.has_cuda:
-    GLOBAL_YOLO.to('cuda')
-    print("   🚀 CUDA Aktif")
+# Fallback: YOLO model (OpenVINO yoksa)
+GLOBAL_YOLO = None
+TARGET_CLASSES = [0]
+
+if not OPENVINO_AVAILABLE:
+    print("\n>> 1b. YOLO Model Yükleniyor (Fallback)...")
+    try:
+        from ultralytics import YOLO
+        
+        MODEL_PATH = os.path.join(PROJECT_ROOT, 'lpr_engine', 'plate_model.pt')
+        if not os.path.exists(MODEL_PATH):
+            MODEL_PATH = os.path.join(PROJECT_ROOT, 'plate_model.pt')
+        if not os.path.exists(MODEL_PATH):
+            MODEL_PATH = os.path.join(MODELS_DIR, 'plate_model.pt')
+        
+        if os.path.exists(MODEL_PATH):
+            print(f"   📁 YOLO model: {os.path.basename(MODEL_PATH)}")
+            GLOBAL_YOLO = YOLO(MODEL_PATH)
+            TARGET_CLASSES = [0]
+            print("   ✅ YOLO Plaka Modeli Aktif")
+        else:
+            print("   ⚠️ Özel model bulunamadı, yolov8n kullanılıyor")
+            GLOBAL_YOLO = YOLO("yolov8n.pt")
+            TARGET_CLASSES = [2, 3]
+        
+        if HARDWARE.has_cuda:
+            GLOBAL_YOLO.to('cuda')
+            print("   🚀 CUDA Aktif")
+    except Exception as e:
+        print(f"   ❌ YOLO yükleme hatası: {e}")
 
 # ==========================================
-# 🔤 OCR MODELLERİ - LAZY LOADING
+# 🔤 OCR MODELİ - EasyOCR
 # ==========================================
 GLOBAL_READER = None
-GLOBAL_PADDLE = None
 OCR_LOCK = threading.Lock()
 
 def load_easyocr():
@@ -304,118 +351,6 @@ def load_easyocr():
             print(f"   ❌ EasyOCR Hata: {e}")
             return False
 
-def load_paddleocr():
-    """PaddleOCR motorunu yükle - v3.x uyumlu"""
-    global GLOBAL_PADDLE
-    
-    if GLOBAL_PADDLE is not None:
-        return True
-    
-    with OCR_LOCK:
-        if GLOBAL_PADDLE is not None:
-            return True
-        
-        print("\n>> [PaddleOCR] Yükleniyor...", flush=True)
-        OCR_STATUS['paddle_status'] = 'loading'
-        
-        try:
-            # PaddleOCR sürümünü kontrol et
-            import paddleocr
-            paddle_version = getattr(paddleocr, '__version__', '2.0.0')
-            print(f"   → PaddleOCR v{paddle_version}")
-            
-            from paddleocr import PaddleOCR
-            
-            # Sürüme göre parametreleri ayarla
-            major_version = int(paddle_version.split('.')[0]) if paddle_version else 2
-            
-            paddle_det_dir = os.path.join(MODELS_DIR, 'paddle_det')
-            paddle_rec_dir = os.path.join(MODELS_DIR, 'paddle_rec')
-            os.makedirs(paddle_det_dir, exist_ok=True)
-            os.makedirs(paddle_rec_dir, exist_ok=True)
-            
-            # PaddleOCR 3.x için yeni API
-            if major_version >= 3:
-                print("   → PaddleOCR 3.x API kullanılıyor")
-                GLOBAL_PADDLE = PaddleOCR(
-                    use_angle_cls=False,
-                    lang='en',
-                    show_log=False,
-                    det_model_dir=paddle_det_dir,
-                    rec_model_dir=paddle_rec_dir,
-                    det_db_thresh=0.3,
-                    det_db_box_thresh=0.5,
-                    use_space_char=False,
-                    # v3.x'te drop_score ve use_gpu kaldırıldı
-                    # Bunun yerine rec_score_thresh kullanılabilir (varsa)
-                )
-            else:
-                # PaddleOCR 2.x için eski API
-                print("   → PaddleOCR 2.x API kullanılıyor")
-                GLOBAL_PADDLE = PaddleOCR(
-                    use_angle_cls=False,
-                    lang='en',
-                    use_gpu=HARDWARE.has_cuda,
-                    show_log=False,
-                    det_model_dir=paddle_det_dir,
-                    rec_model_dir=paddle_rec_dir,
-                    det_db_thresh=0.3,
-                    det_db_box_thresh=0.5,
-                    use_space_char=False,
-                    drop_score=0.3
-                )
-            
-            # Test
-            test_img = np.ones((100, 200, 3), dtype=np.uint8) * 255
-            cv2.putText(test_img, "34ABC123", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 2)
-            test_result = GLOBAL_PADDLE.ocr(test_img, cls=False)
-            
-            OCR_STATUS['paddle_status'] = 'ready'
-            OCR_STATUS['paddle_models_ready'] = True
-            OCR_STATUS['engine_loaded'] = 'paddleocr'
-            print("   ✅ PaddleOCR Hazır")
-            return True
-                
-        except ImportError as e:
-            OCR_STATUS['paddle_status'] = f'not_installed'
-            print(f"   ⚠️ PaddleOCR yüklü değil")
-            return False
-        except Exception as e:
-            OCR_STATUS['paddle_status'] = f'error: {str(e)[:50]}'
-            print(f"   ❌ PaddleOCR Hata: {e}")
-            return False
-
-def get_current_ocr_engine():
-    """API'den güncel OCR motor seçimini al"""
-    try:
-        res = requests.get(f"{API_URL}/api/settings", timeout=0.3)
-        if res.status_code == 200:
-            engine = res.json().get('ocr_engine', 'easyocr')
-            OCR_STATUS['current_engine'] = engine
-            return engine
-    except:
-        pass
-    return OCR_STATUS['current_engine']
-
-def ensure_ocr_engine_loaded(engine_name):
-    """Seçilen OCR motorunun yüklü olduğundan emin ol"""
-    if engine_name == 'paddleocr':
-        if GLOBAL_PADDLE is None:
-            return load_paddleocr()
-        return True
-    else:
-        if GLOBAL_READER is None:
-            return load_easyocr()
-        return True
-
-def check_paddle_installed():
-    """PaddleOCR'ın sistemde kurulu olup olmadığını kontrol et"""
-    try:
-        import paddleocr
-        return True
-    except ImportError:
-        return False
-
 def check_easyocr_installed():
     """EasyOCR'ın sistemde kurulu olup olmadığını kontrol et"""
     try:
@@ -427,45 +362,27 @@ def check_easyocr_installed():
 # Başlangıçta kurulu motorları kontrol et
 print("\n>> 2. OCR Motorları Kontrol Ediliyor...")
 
-PADDLE_AVAILABLE = check_paddle_installed()
 EASYOCR_AVAILABLE = check_easyocr_installed()
 
 print(f"   📦 EasyOCR: {'✅ Kurulu' if EASYOCR_AVAILABLE else '❌ Kurulu Değil'}")
-print(f"   📦 PaddleOCR: {'✅ Kurulu' if PADDLE_AVAILABLE else '❌ Kurulu Değil'}")
-
-if not PADDLE_AVAILABLE:
-    OCR_STATUS['paddle_status'] = 'not_installed'
-    print("   ⚠️ PaddleOCR kullanmak için: pip install paddlepaddle paddleocr")
+print(f"   📦 OpenVINO: {'✅ Aktif' if OPENVINO_AVAILABLE else '❌ Pasif'}")
 
 if not EASYOCR_AVAILABLE:
     OCR_STATUS['easyocr_status'] = 'not_installed'
     print("   ⚠️ EasyOCR kullanmak için: pip install easyocr")
 
 # Varsayılan motoru yükle
-print("\n>> 3. Varsayılan OCR Motoru Yükleniyor...")
-initial_engine = OCR_STATUS['current_engine']
+print("\n>> 3. OCR Motoru Yükleniyor...")
 
-# Eğer seçilen motor kurulu değilse, diğerine geç
-if initial_engine == 'paddleocr' and not PADDLE_AVAILABLE:
-    print("   ⚠️ PaddleOCR kurulu değil, EasyOCR'a geçiliyor...")
-    initial_engine = 'easyocr'
-    OCR_STATUS['current_engine'] = 'easyocr'
-elif initial_engine == 'easyocr' and not EASYOCR_AVAILABLE:
-    print("   ⚠️ EasyOCR kurulu değil, PaddleOCR'a geçiliyor...")
-    initial_engine = 'paddleocr'
-    OCR_STATUS['current_engine'] = 'paddleocr'
-
-if initial_engine == 'paddleocr' and PADDLE_AVAILABLE:
-    load_paddleocr()
-elif EASYOCR_AVAILABLE:
+if EASYOCR_AVAILABLE:
     load_easyocr()
 else:
     print("   ❌ HİÇBİR OCR MOTORU KURULU DEĞİL!")
-    print("   Lütfen şu komutu çalıştırın: pip install easyocr paddlepaddle paddleocr")
+    print("   Lütfen şu komutu çalıştırın: pip install easyocr")
 
 print(f"\n   🔧 Aktif OCR: {OCR_STATUS['current_engine'].upper()}")
 print(f"   📊 EasyOCR: {OCR_STATUS['easyocr_status']}")
-print(f"   📊 PaddleOCR: {OCR_STATUS['paddle_status']}")
+print(f"   📊 OpenVINO: {OCR_STATUS['openvino_status']}")
 
 # ==========================================
 # 🌙 GECE MODU GÖRÜNTÜ İŞLEME
@@ -724,9 +641,9 @@ def draw_digital_plate(img, text, center_x, center_y, scale=1.0, ocr_engine='eas
     cv2.putText(img, text, (int(text_origin_x), int(text_origin_y)), 
                 font, font_scale, (10, 10, 10), thickness, cv2.LINE_AA)
     
-    # OCR Motor Göstergesi
-    engine_color = (0, 165, 255) if ocr_engine == 'paddleocr' else (255, 200, 0)
-    engine_text = "PADDLE" if ocr_engine == 'paddleocr' else "EASY"
+    # OCR Motor Göstergesi - OpenVINO
+    engine_color = (0, 200, 0) if OPENVINO_AVAILABLE else (255, 200, 0)
+    engine_text = "VINO" if OPENVINO_AVAILABLE else "EASY"
     cv2.rectangle(img, (x, y - 20), (x + 60, y), engine_color, -1)
     cv2.putText(img, engine_text, (x + 5, y - 5), 
                 cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
@@ -933,7 +850,7 @@ class OCRWorker(threading.Thread):
                     pass
     
     def process(self, camera, crop_img, full_frame):
-        """Ultra hızlı plaka OCR işlemi"""
+        """Ultra hızlı plaka OCR işlemi - Sadece EasyOCR"""
         try:
             h, w = crop_img.shape[:2]
             if w < 40 or h < 12:
@@ -942,78 +859,12 @@ class OCRWorker(threading.Thread):
             # Gece modu görüntü iyileştirme
             enhanced_img = NightModeProcessor.enhance_plate_crop(crop_img)
             
-            # Güncel OCR motorunu al
-            used_engine = get_current_ocr_engine()
-            ensure_ocr_engine_loaded(used_engine)
-            
             merged_text = ""
             avg_conf = 0.0
+            used_engine = 'easyocr'
             
-            # PaddleOCR - v2.x ve v3.x uyumlu sonuç işleme
-            if used_engine == 'paddleocr' and GLOBAL_PADDLE is not None:
-                try:
-                    result = GLOBAL_PADDLE.ocr(enhanced_img, cls=False)
-                    texts = []
-                    confs = []
-                    
-                    # Sonuç formatı kontrolü (v2.x vs v3.x farklı olabilir)
-                    if result:
-                        # v3.x: result doğrudan liste olabilir
-                        # v2.x: result[0] liste içinde liste
-                        data = result[0] if result and isinstance(result, list) and len(result) > 0 else result
-                        
-                        if data:
-                            for line in data:
-                                if not line:
-                                    continue
-                                    
-                                # Farklı sonuç formatlarını destekle
-                                try:
-                                    # Format 1: [[box], (text, conf)]
-                                    if isinstance(line, (list, tuple)) and len(line) >= 2:
-                                        text_data = line[1] if len(line) > 1 else line[0]
-                                        
-                                        if isinstance(text_data, tuple):
-                                            text = str(text_data[0])
-                                            conf = float(text_data[1]) if len(text_data) > 1 else 0.8
-                                        elif isinstance(text_data, str):
-                                            text = text_data
-                                            conf = 0.8
-                                        elif isinstance(text_data, dict):
-                                            text = str(text_data.get('text', text_data.get('rec_text', '')))
-                                            conf = float(text_data.get('score', text_data.get('rec_score', 0.8)))
-                                        else:
-                                            continue
-                                        
-                                        # API'den gelen güven eşiğini kullan
-                                        min_conf = PERF.ocr_confidence / 100.0
-                                        if conf > min_conf and text:
-                                            texts.append(text)
-                                            confs.append(conf)
-                                    
-                                    # Format 2: dict formatı (v3.x yeni API)
-                                    elif isinstance(line, dict):
-                                        text = str(line.get('text', line.get('rec_text', '')))
-                                        conf = float(line.get('score', line.get('rec_score', 0.8)))
-                                        min_conf = PERF.ocr_confidence / 100.0
-                                        if conf > min_conf and text:
-                                            texts.append(text)
-                                            confs.append(conf)
-                                            
-                                except (IndexError, TypeError, ValueError):
-                                    continue
-                    
-                    if texts:
-                        merged_text = ''.join(texts)
-                        avg_conf = sum(confs) / len(confs) if confs else 0
-                        OCR_STATUS['paddle_reads'] += 1
-                        
-                except Exception as pe:
-                    # PaddleOCR hatası - sessizce geç, EasyOCR denesin
-                    merged_text = ""
-            
-            # EasyOCR
-            if (used_engine == 'easyocr' or not merged_text) and GLOBAL_READER is not None:
+            # EasyOCR ile karakter tanıma
+            if GLOBAL_READER is not None:
                 try:
                     results = GLOBAL_READER.readtext(
                         enhanced_img, 
@@ -1034,8 +885,7 @@ class OCRWorker(threading.Thread):
                         merged_text = ''.join(texts)
                         avg_conf = sum(confs) / len(confs) if confs else 0
                         OCR_STATUS['easyocr_reads'] += 1
-                        used_engine = 'easyocr'
-                except:
+                except Exception as e:
                     pass
             
             if len(merged_text) < 4:
@@ -1071,7 +921,8 @@ class OCRWorker(threading.Thread):
                     # PLAKA KESİNLEŞTİ!
                     read_time_ms = int((time.time() - current_time) * 1000 + sum(READ_STATS['times']) / max(len(READ_STATS['times']), 1))
                     
-                    print(f"\n🚀 [{camera.camera_id}] PLAKA: {most_common} | OCR: {used_engine.upper()} | {read_time_ms}ms | Güven: %{int(avg_conf*100)}")
+                    detector_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
+                    print(f"\n🚀 [{camera.camera_id}] PLAKA: {most_common} | Tespit: {detector_type} | OCR: {used_engine.upper()} | {read_time_ms}ms | Güven: %{int(avg_conf*100)}")
                     
                     OCR_STATUS['total_reads'] += 1
                     OCR_STATUS['last_ocr_result'] = most_common
@@ -1375,11 +1226,11 @@ class CameraStream(threading.Thread):
                     cv2.putText(display_frame, fps_text, (10, 25),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
                 
-                # OCR Engine göstergesi
-                ocr_text = f"OCR: {OCR_STATUS['current_engine'].upper()}"
-                ocr_color = (0, 165, 255) if OCR_STATUS['current_engine'] == 'paddleocr' else (255, 200, 0)
-                cv2.putText(display_frame, ocr_text, (target_res[0] - 120, 25),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, ocr_color, 1)
+                # Tespit motoru göstergesi
+                detector_text = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
+                detector_color = (0, 200, 0) if OPENVINO_AVAILABLE else (255, 200, 0)
+                cv2.putText(display_frame, detector_text, (target_res[0] - 100, 25),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, detector_color, 1)
                 
                 _, jpeg = cv2.imencode('.jpg', display_frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
                 jpeg_buffers[self.camera_id] = jpeg.tobytes()
@@ -1388,10 +1239,113 @@ class CameraStream(threading.Thread):
 
 
 # ==========================================
+# 🔍 OpenVINO PLAKA TESPİT FONKSİYONU
+# ==========================================
+def detect_plates_openvino(frame, conf_threshold=0.15):
+    """OpenVINO ile plaka tespiti"""
+    if not OPENVINO_AVAILABLE or OPENVINO_COMPILED is None:
+        return []
+    
+    try:
+        # Input shape al
+        input_layer = OPENVINO_COMPILED.input(0)
+        n, c, h, w = input_layer.shape
+        
+        # Orijinal boyutları sakla
+        orig_h, orig_w = frame.shape[:2]
+        
+        # Resize ve normalize
+        resized = cv2.resize(frame, (w, h))
+        # BGR -> RGB ve HWC -> CHW
+        input_image = resized.transpose(2, 0, 1)  # HWC to CHW
+        input_image = input_image.astype(np.float32) / 255.0
+        input_image = np.expand_dims(input_image, axis=0)  # Add batch dimension
+        
+        # Inference
+        result = OPENVINO_COMPILED([input_image])
+        output = result[OPENVINO_COMPILED.output(0)]
+        
+        # YOLOv8 output format: [batch, 84, 8400] veya [batch, 5, 8400]
+        # 84 = 4 (bbox) + 80 (classes) veya sadece 1 class için 5 = 4 + 1
+        predictions = output[0]
+        
+        # Transpose if needed (8400, 5) formatına getir
+        if predictions.shape[0] < predictions.shape[1]:
+            predictions = predictions.T
+        
+        boxes = []
+        
+        for pred in predictions:
+            # YOLOv8 format: [x_center, y_center, width, height, conf, ...]
+            if len(pred) >= 5:
+                x_center, y_center, width, height = pred[:4]
+                confidence = pred[4] if len(pred) == 5 else max(pred[4:])
+                
+                if confidence > conf_threshold:
+                    # Koordinatları orijinal boyuta dönüştür
+                    x1 = int((x_center - width/2) * orig_w / w)
+                    y1 = int((y_center - height/2) * orig_h / h)
+                    x2 = int((x_center + width/2) * orig_w / w)
+                    y2 = int((y_center + height/2) * orig_h / h)
+                    
+                    # Sınırları kontrol et
+                    x1 = max(0, x1)
+                    y1 = max(0, y1)
+                    x2 = min(orig_w, x2)
+                    y2 = min(orig_h, y2)
+                    
+                    if x2 > x1 and y2 > y1:
+                        boxes.append((x1, y1, x2, y2, float(confidence)))
+        
+        # NMS uygula
+        if boxes:
+            boxes = apply_nms(boxes, iou_threshold=0.5)
+        
+        return boxes
+        
+    except Exception as e:
+        print(f"OpenVINO tespit hatası: {e}")
+        return []
+
+def apply_nms(boxes, iou_threshold=0.5):
+    """Non-Maximum Suppression uygula"""
+    if len(boxes) == 0:
+        return []
+    
+    # Confidence'a göre sırala
+    boxes = sorted(boxes, key=lambda x: x[4], reverse=True)
+    
+    selected = []
+    while boxes:
+        current = boxes.pop(0)
+        selected.append(current)
+        
+        boxes = [box for box in boxes if calculate_iou(current[:4], box[:4]) < iou_threshold]
+    
+    return selected
+
+def calculate_iou(box1, box2):
+    """IoU hesapla"""
+    x1 = max(box1[0], box2[0])
+    y1 = max(box1[1], box2[1])
+    x2 = min(box1[2], box2[2])
+    y2 = min(box1[3], box2[3])
+    
+    intersection = max(0, x2 - x1) * max(0, y2 - y1)
+    
+    area1 = (box1[2] - box1[0]) * (box1[3] - box1[1])
+    area2 = (box2[2] - box2[0]) * (box2[3] - box2[1])
+    
+    union = area1 + area2 - intersection
+    
+    return intersection / union if union > 0 else 0
+
+
+# ==========================================
 # 🔍 MERKEZ DEDEKTÖR - ULTRA HIZLI
 # ==========================================
 class CentralDetector(threading.Thread):
-    """Ultra hızlı merkezi plaka tespit"""
+    """Ultra hızlı merkezi plaka tespit - OpenVINO veya YOLO"""
     
     def __init__(self):
         super().__init__()
@@ -1428,7 +1382,8 @@ class CentralDetector(threading.Thread):
         return None
     
     def run(self):
-        print(">> Merkez Dedektör Başlatıldı (ULTRA HIZLI)")
+        detector_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO"
+        print(f">> Merkez Dedektör Başlatıldı ({detector_type} - ULTRA HIZLI)")
         
         detection_interval = PERF.get('detection_interval')
         motion_threshold = PERF.get('motion_threshold')
@@ -1479,7 +1434,7 @@ class CentralDetector(threading.Thread):
                 gc.collect()
     
     def _process_camera(self, cam_id, frame, motion_threshold, yolo_conf, yolo_imgsz):
-        """Ultra hızlı kamera işleme"""
+        """Ultra hızlı kamera işleme - OpenVINO veya YOLO"""
         
         # Hareket algılama (düşük çözünürlükte)
         small_frame = cv2.resize(frame, (128, 96), interpolation=cv2.INTER_NEAREST)
@@ -1522,23 +1477,14 @@ class CentralDetector(threading.Thread):
                 detection_frame = frame[ry1:ry2, rx1:rx2]
                 roi_offset = (rx1, ry1)
         
-        # YOLO tespiti
-        results = GLOBAL_YOLO(
-            detection_frame, 
-            conf=yolo_conf, 
-            classes=TARGET_CLASSES, 
-            imgsz=yolo_imgsz,
-            verbose=False,
-            half=HARDWARE.has_cuda
-        )
-        
-        # Sonuçları işle
+        # Plaka tespiti - OpenVINO veya YOLO
         boxes_found = []
         
-        for r in results:
-            for box in r.boxes.xyxy.cpu().numpy():
-                x1, y1, x2, y2 = map(int, box[:4])
-                
+        if OPENVINO_AVAILABLE:
+            # OpenVINO ile tespit
+            detections = detect_plates_openvino(detection_frame, conf_threshold=yolo_conf)
+            for det in detections:
+                x1, y1, x2, y2, conf = det
                 x1 += roi_offset[0]
                 y1 += roi_offset[1]
                 x2 += roi_offset[0]
@@ -1571,6 +1517,53 @@ class CentralDetector(threading.Thread):
                         except queue.Full:
                             pass
         
+        elif GLOBAL_YOLO is not None:
+            # YOLO ile tespit (fallback)
+            results = GLOBAL_YOLO(
+                detection_frame, 
+                conf=yolo_conf, 
+                classes=TARGET_CLASSES, 
+                imgsz=yolo_imgsz,
+                verbose=False,
+                half=HARDWARE.has_cuda
+            )
+            
+            for r in results:
+                for box in r.boxes.xyxy.cpu().numpy():
+                    x1, y1, x2, y2 = map(int, box[:4])
+                    
+                    x1 += roi_offset[0]
+                    y1 += roi_offset[1]
+                    x2 += roi_offset[0]
+                    y2 += roi_offset[1]
+                    
+                    if (x2 - x1) < 25 or (y2 - y1) < 10:
+                        continue
+                    
+                    boxes_found.append((x1, y1, x2, y2))
+                    
+                    # Plaka crop
+                    pad = 5
+                    cy1 = max(0, y1 - pad)
+                    cy2 = min(frame.shape[0], y2 + pad)
+                    cx1 = max(0, x1 - pad)
+                    cx2 = min(frame.shape[1], x2 + pad)
+                    
+                    crop = frame[cy1:cy2, cx1:cx2].copy()
+                    
+                    if crop.size > 0 and ocr_queue.qsize() < PERF.get('buffer_size'):
+                        cam_obj = None
+                        for engine in engines:
+                            if engine.camera_id == cam_id:
+                                cam_obj = engine
+                                break
+                        
+                        if cam_obj:
+                            try:
+                                ocr_queue.put_nowait((cam_obj, crop, frame.copy()))
+                            except queue.Full:
+                                pass
+        
         with buffer_lock:
             if cam_id in detection_overlays:
                 detection_overlays[cam_id]['boxes'] = boxes_found
@@ -1600,12 +1593,14 @@ def serve_image(filename):
 
 @app.route('/health')
 def health_check():
+    detector_type = "openvino" if OPENVINO_AVAILABLE else "yolo"
     return jsonify({
         'status': 'ok',
-        'version': 'v80.0 ULTRA',
+        'version': 'v81.0 OpenVINO',
         'cameras': len([e for e in engines if e.is_connected]),
         'mode': PERF.current_mode,
         'hardware': HARDWARE.device,
+        'detector': detector_type,
         'ocr_engine': OCR_STATUS['current_engine']
     })
 
@@ -1615,19 +1610,17 @@ def ocr_status():
     return jsonify({
         'current_engine': OCR_STATUS['current_engine'],
         'easyocr_status': OCR_STATUS['easyocr_status'],
-        'paddle_status': OCR_STATUS['paddle_status'],
-        'paddle_models_ready': OCR_STATUS['paddle_models_ready'],
+        'openvino_status': OCR_STATUS['openvino_status'],
+        'openvino_available': OPENVINO_AVAILABLE,
         'total_reads': OCR_STATUS['total_reads'],
         'easyocr_reads': OCR_STATUS['easyocr_reads'],
-        'paddle_reads': OCR_STATUS['paddle_reads'],
         'last_result': OCR_STATUS['last_ocr_result'],
         'last_time': OCR_STATUS['last_ocr_time'],
         'engine_loaded': OCR_STATUS['engine_loaded'],
         'avg_read_time_ms': OCR_STATUS['avg_read_time_ms'],
         'reads_per_minute': OCR_STATUS['reads_per_minute'],
         # Kurulum durumu
-        'easyocr_installed': EASYOCR_AVAILABLE,
-        'paddle_installed': PADDLE_AVAILABLE
+        'easyocr_installed': EASYOCR_AVAILABLE
     })
 
 @app.route('/stats')
@@ -1639,6 +1632,10 @@ def system_stats():
             'total_reads': OCR_STATUS['total_reads'],
             'avg_read_time_ms': OCR_STATUS['avg_read_time_ms'],
             'reads_per_minute': OCR_STATUS['reads_per_minute']
+        },
+        'detector': {
+            'type': 'openvino' if OPENVINO_AVAILABLE else 'yolo',
+            'status': 'active' if (OPENVINO_AVAILABLE or GLOBAL_YOLO is not None) else 'inactive'
         },
         'cameras': {
             cam.camera_id: {
@@ -1690,33 +1687,36 @@ def config_listener(streams):
 engines = []
 
 if __name__ == "__main__":
-    print("\n>> 3. OCR Workers Başlatılıyor...")
+    print("\n>> 4. OCR Workers Başlatılıyor...")
     
     ocr_worker_count = PERF.get('ocr_workers')
     for i in range(ocr_worker_count):
         OCRWorker(i + 1).start()
     
-    print("\n>> 4. Kamera Stream'leri Başlatılıyor (4 Slot)...")
+    print("\n>> 5. Kamera Stream'leri Başlatılıyor (4 Slot)...")
     
     for i in range(4):
         cam = CameraStream(i + 1)
         cam.start()
         engines.append(cam)
     
-    print("\n>> 5. Merkez Dedektör Başlatılıyor...")
+    print("\n>> 6. Merkez Dedektör Başlatılıyor...")
     CentralDetector().start()
     
-    print("\n>> 6. Konfigürasyon Dinleyici Başlatılıyor...")
+    print("\n>> 7. Konfigürasyon Dinleyici Başlatılıyor...")
     threading.Thread(target=config_listener, args=(engines,), daemon=True).start()
     
+    detector_type = "OpenVINO" if OPENVINO_AVAILABLE else "YOLO (Fallback)"
+    
     print("\n" + "="*60)
-    print("   ✅ EvoSmart LPR v80.0 - TİCARİ SÜRÜM ULTRA HAZIR")
+    print("   ✅ EvoSmart LPR v81.0 - OpenVINO TİCARİ SÜRÜM HAZIR")
     print(f"   📊 Performans: {PERF.current_mode.upper()}")
     print(f"   🖥️ Donanım: {HARDWARE.device.upper()}")
     print(f"   🔧 OCR Workers: {ocr_worker_count}")
-    print(f"   👁️ Aktif OCR: {OCR_STATUS['current_engine'].upper()}")
+    print(f"   🎯 Tespit Motoru: {detector_type}")
+    print(f"   👁️ OCR Motoru: EasyOCR")
     print(f"   📡 EasyOCR: {OCR_STATUS['easyocr_status']}")
-    print(f"   📡 PaddleOCR: {OCR_STATUS['paddle_status']}")
+    print(f"   📡 OpenVINO: {OCR_STATUS['openvino_status']}")
     print(f"   ⚡ Detection Interval: {int(PERF.get('detection_interval')*1000)}ms")
     print("="*60 + "\n")
     
